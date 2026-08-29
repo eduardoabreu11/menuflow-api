@@ -12,6 +12,34 @@ import type { AuthUser } from "../config/jwt.js";
 const productRepository = new ProductRepository();
 const categoryRepository = new CategoryRepository();
 
+const ALL_WEEKDAYS = [0, 1, 2, 3, 4, 5, 6];
+
+function normalizeAvailableWeekdays(weekdays?: number[]) {
+  if (weekdays === undefined) {
+    return undefined;
+  }
+
+  if (!Array.isArray(weekdays) || weekdays.length === 0) {
+    throw new Error("Selecione pelo menos um dia da semana");
+  }
+
+  const normalized = weekdays.map(Number);
+
+  for (const day of normalized) {
+    if (!Number.isInteger(day) || day < 0 || day > 6) {
+      throw new Error("Dia da semana inválido");
+    }
+  }
+
+  const unique = [...new Set(normalized)];
+
+  if (unique.length !== normalized.length) {
+    throw new Error("Os dias da semana não podem se repetir");
+  }
+
+  return unique.sort((a, b) => a - b);
+}
+
 export class ProductService {
   async create(data: CreateProductDTO, user: AuthUser) {
     if (!data.restaurant_id) {
@@ -34,9 +62,19 @@ export class ProductService {
       throw new Error("Preço do produto deve ser maior que zero");
     }
 
+    const normalizedData: CreateProductDTO = {
+      ...data,
+      name: data.name.trim(),
+      description: data.description?.trim() || null,
+      image_url: data.image_url?.trim() || null,
+      video_url: data.video_url?.trim() || null,
+      available_weekdays:
+        normalizeAvailableWeekdays(data.available_weekdays) ?? ALL_WEEKDAYS,
+    };
+
     if (user.role !== "MASTER") {
       const restaurant = await findRestaurantByIdForOwner(
-        data.restaurant_id,
+        normalizedData.restaurant_id,
         user.id,
       );
 
@@ -51,8 +89,8 @@ export class ProductService {
 
     const categoryBelongsToRestaurant =
       await productRepository.categoryBelongsToRestaurant(
-        data.restaurant_id,
-        data.category_id,
+        normalizedData.restaurant_id,
+        normalizedData.category_id,
       );
 
     if (!categoryBelongsToRestaurant) {
@@ -61,9 +99,9 @@ export class ProductService {
 
     const productExists =
       await productRepository.findByNameRestaurantAndCategory(
-        data.restaurant_id,
-        data.category_id,
-        data.name,
+        normalizedData.restaurant_id,
+        normalizedData.category_id,
+        normalizedData.name,
       );
 
     if (productExists) {
@@ -71,10 +109,10 @@ export class ProductService {
     }
 
     if (user.role === "MASTER") {
-      return await productRepository.create(data);
+      return await productRepository.create(normalizedData);
     }
 
-    const product = await productRepository.createForOwner(data, user.id);
+    const product = await productRepository.createForOwner(normalizedData, user.id);
 
     if (!product) {
       throw new Error("Produto não criado. Restaurante ou categoria inválidos");
@@ -194,6 +232,36 @@ export class ProductService {
       throw new Error("Preço do produto deve ser maior que zero");
     }
 
+    const normalizedData: UpdateProductDTO = {
+      ...data,
+    };
+
+    if (data.name !== undefined) {
+      normalizedData.name = data.name.trim();
+    }
+
+    if (data.description !== undefined) {
+      normalizedData.description = data.description?.trim() || null;
+    }
+
+    if (data.image_url !== undefined) {
+      normalizedData.image_url = data.image_url?.trim() || null;
+    }
+
+    if (data.video_url !== undefined) {
+      normalizedData.video_url = data.video_url?.trim() || null;
+    }
+
+    if (data.available_weekdays !== undefined) {
+  const normalizedWeekdays =
+    normalizeAvailableWeekdays(data.available_weekdays);
+
+  if (normalizedWeekdays !== undefined) {
+    normalizedData.available_weekdays =
+      normalizedWeekdays;
+  }
+}
+
     if (user.role === "MASTER") {
       const currentProduct = await productRepository.findById(id);
 
@@ -201,14 +269,14 @@ export class ProductService {
         throw new Error("Produto não encontrado");
       }
 
-      const nextName = data.name ?? currentProduct.name;
-      const nextCategoryId = data.category_id ?? currentProduct.category_id;
+      const nextName = normalizedData.name ?? currentProduct.name;
+      const nextCategoryId = normalizedData.category_id ?? currentProduct.category_id;
 
-      if (data.category_id) {
+      if (normalizedData.category_id) {
         const categoryBelongsToRestaurant =
           await productRepository.categoryBelongsToRestaurant(
             currentProduct.restaurant_id,
-            data.category_id,
+            normalizedData.category_id,
           );
 
         if (!categoryBelongsToRestaurant) {
@@ -216,7 +284,7 @@ export class ProductService {
         }
       }
 
-      if (data.name || data.category_id) {
+      if (normalizedData.name || normalizedData.category_id) {
         const productExists =
           await productRepository.findByNameRestaurantAndCategoryExceptId(
             currentProduct.restaurant_id,
@@ -230,7 +298,7 @@ export class ProductService {
         }
       }
 
-      const product = await productRepository.update(id, data);
+      const product = await productRepository.update(id, normalizedData);
 
       if (!product) {
         throw new Error("Produto não encontrado ou categoria inválida");
@@ -261,14 +329,14 @@ export class ProductService {
       throw new Error("Restaurante bloqueado");
     }
 
-    const nextName = data.name ?? currentProduct.name;
-    const nextCategoryId = data.category_id ?? currentProduct.category_id;
+    const nextName = normalizedData.name ?? currentProduct.name;
+    const nextCategoryId = normalizedData.category_id ?? currentProduct.category_id;
 
-    if (data.category_id) {
+    if (normalizedData.category_id) {
       const categoryBelongsToRestaurant =
         await productRepository.categoryBelongsToRestaurant(
           currentProduct.restaurant_id,
-          data.category_id,
+          normalizedData.category_id,
         );
 
       if (!categoryBelongsToRestaurant) {
@@ -276,7 +344,7 @@ export class ProductService {
       }
     }
 
-    if (data.name || data.category_id) {
+    if (normalizedData.name || normalizedData.category_id) {
       const productExists =
         await productRepository.findByNameRestaurantAndCategoryExceptId(
           currentProduct.restaurant_id,
@@ -290,7 +358,7 @@ export class ProductService {
       }
     }
 
-    const product = await productRepository.updateForOwner(id, user.id, data);
+    const product = await productRepository.updateForOwner(id, user.id, normalizedData);
 
     if (!product) {
       throw new Error("Produto não encontrado ou acesso negado");

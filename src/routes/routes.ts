@@ -35,6 +35,16 @@ import {
 } from "../validations/commonValidation.js";
 
 import {
+  changePasswordBodySchema,
+  confirmEmailChangeBodySchema,
+  confirmEmailVerificationBodySchema,
+  forgotPasswordBodySchema,
+  requestEmailChangeBodySchema,
+  resetPasswordBodySchema,
+  updateMeBodySchema,
+} from "../validations/accountValidation.js";
+
+import {
   createUserBodySchema,
   updateUserBodySchema,
 } from "../validations/userValidation.js";
@@ -52,6 +62,7 @@ import {
 import {
   createSubscriptionBodySchema,
   subscriptionIdParamsSchema,
+  subscriptionOwnerUserIdParamsSchema,
   subscriptionRestaurantIdParamsSchema,
   updateSubscriptionBodySchema,
 } from "../validations/subscriptionValidation.js";
@@ -60,12 +71,23 @@ import {
   createPaymentBodySchema,
   markPaymentAsPaidBodySchema,
   paymentIdParamsSchema,
+  paymentOwnerUserIdParamsSchema,
   paymentRestaurantIdParamsSchema,
   paymentSubscriptionIdParamsSchema,
   updatePaymentBodySchema,
   generateMonthlyPaymentsBodySchema,
   createAsaasChargeBodySchema,
 } from "../validations/paymentValidation.js";
+
+import {
+  changePasswordController,
+  confirmEmailChangeController,
+  confirmEmailVerificationController,
+  forgotPasswordController,
+  requestEmailChangeController,
+  requestEmailVerificationController,
+  resetPasswordController,
+} from "../controllers/accountController.js";
 
 import {
   activate as userActivate,
@@ -75,6 +97,7 @@ import {
   login,
   logout,
   me,
+  updateMe,
   show as userShow,
   store as userStore,
   update as userUpdate,
@@ -108,6 +131,7 @@ import {
   cancelSubscriptionController,
   createSubscriptionController,
   getSubscriptionByIdController,
+  getSubscriptionByOwnerUserIdController,
   getSubscriptionByRestaurantIdController,
   listSubscriptionsController,
   updateSubscriptionController,
@@ -118,6 +142,7 @@ import {
   createPaymentController,
   deletePaymentController,
   getPaymentByIdController,
+  getPaymentsByOwnerUserIdController,
   getPaymentsByRestaurantIdController,
   getPaymentsBySubscriptionIdController,
   listPaymentsController,
@@ -132,24 +157,31 @@ import { ProductController } from "../controllers/productController.js";
 import { BannerController } from "../controllers/bannerController.js";
 import { DashboardController } from "../controllers/dashboardController.js";
 import { PublicMenuController } from "../controllers/publicMenuController.js";
+import { listPaymentRemindersController } from "../controllers/paymentReminderController.js";
 
 const router = Router();
 
 const imageUpload = multer({
   storage: multer.memoryStorage(),
+
   limits: {
-    fileSize: 5 * 1024 * 1024,
+    fileSize: 30 * 1024 * 1024,
   },
+
   fileFilter: (_req, file, callback) => {
     if (!file.mimetype.startsWith("image/")) {
-      callback(new Error("Arquivo inválido. Envie apenas imagens."));
+      callback(
+        new Error(
+          "Arquivo inválido. Envie apenas imagens.",
+        ),
+      );
+
       return;
     }
 
     callback(null, true);
   },
 });
-
 const videoUpload = multer({
   storage: multer.memoryStorage(),
   limits: {
@@ -170,7 +202,6 @@ const productController = new ProductController();
 const bannerController = new BannerController();
 const dashboardController = new DashboardController();
 const publicMenuController = new PublicMenuController();
-import { listPaymentRemindersController } from "../controllers/paymentReminderController.js";
 
 /* =========================
    UPLOADS - MASTER + OWNER
@@ -293,9 +324,98 @@ router.delete(
   asyncHandler(userDestroy),
 );
 
-router.post("/logout", authMiddleware, asyncHandler(logout));
+/* =========================
+   AUTHENTICATED ACCOUNT
+========================= */
 
-router.get("/me", authMiddleware, asyncHandler(me));
+router.post(
+  "/logout",
+  authMiddleware,
+  asyncHandler(logout),
+);
+
+router.get(
+  "/me",
+  authMiddleware,
+  asyncHandler(me),
+);
+
+router.patch(
+  "/me",
+  authMiddleware,
+  validateRequest({
+    body: updateMeBodySchema,
+  }),
+  asyncHandler(updateMe),
+);
+
+
+/* =========================
+   ACCOUNT SECURITY
+========================= */
+
+router.post(
+  "/me/password",
+  authMiddleware,
+  validateRequest({
+    body: changePasswordBodySchema,
+  }),
+  asyncHandler(changePasswordController),
+);
+
+router.post(
+  "/me/email-verification/request",
+  authMiddleware,
+  asyncHandler(requestEmailVerificationController),
+);
+
+router.post(
+  "/me/email-verification/confirm",
+  authMiddleware,
+  validateRequest({
+    body: confirmEmailVerificationBodySchema,
+  }),
+  asyncHandler(confirmEmailVerificationController),
+);
+
+router.post(
+  "/me/email/change/request",
+  authMiddleware,
+  validateRequest({
+    body: requestEmailChangeBodySchema,
+  }),
+  asyncHandler(requestEmailChangeController),
+);
+
+router.post(
+  "/me/email/change/confirm",
+  authMiddleware,
+  validateRequest({
+    body: confirmEmailChangeBodySchema,
+  }),
+  asyncHandler(confirmEmailChangeController),
+);
+
+
+/* =========================
+   PASSWORD RECOVERY - PUBLIC
+========================= */
+
+router.post(
+  "/forgot-password",
+  validateRequest({
+    body: forgotPasswordBodySchema,
+  }),
+  asyncHandler(forgotPasswordController),
+);
+
+router.post(
+  "/reset-password",
+  validateRequest({
+    body: resetPasswordBodySchema,
+  }),
+  asyncHandler(resetPasswordController),
+);
 
 /* =========================
    RESTAURANTS - MASTER + OWNER
@@ -436,6 +556,16 @@ router.delete(
 ========================= */
 
 router.get(
+  "/subscriptions/owner/:owner_user_id",
+  authMiddleware,
+  requireRole("MASTER"),
+  validateRequest({
+    params: subscriptionOwnerUserIdParamsSchema,
+  }),
+  getSubscriptionByOwnerUserIdController,
+);
+
+router.get(
   "/subscriptions",
   authMiddleware,
   requireRole("MASTER"),
@@ -496,6 +626,16 @@ router.patch(
 /* =========================
    PAYMENTS - MASTER
 ========================= */
+
+router.get(
+  "/payments/owner/:owner_user_id",
+  authMiddleware,
+  requireRole("MASTER"),
+  validateRequest({
+    params: paymentOwnerUserIdParamsSchema,
+  }),
+  getPaymentsByOwnerUserIdController,
+);
 
 router.get(
   "/payments",

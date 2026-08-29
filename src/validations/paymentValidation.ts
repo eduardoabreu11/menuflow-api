@@ -85,6 +85,12 @@ export const markPaymentAsPaidBodySchema = z
   })
   .strict();
 
+  export const paymentOwnerUserIdParamsSchema = z
+  .object({
+    owner_user_id: z.string().uuid("ID do dono inválido"),
+  })
+  .strict();
+
 export const generateMonthlyPaymentsBodySchema = z
   .object({
     up_to_date: dateSchema.optional(),

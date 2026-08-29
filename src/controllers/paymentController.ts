@@ -13,6 +13,7 @@ import {
   markPaymentAsPaidService,
   updatePaymentService,
   generateMonthlyPaymentsService,
+  getPaymentsByOwnerUserIdService,
 } from "../services/paymentService.js";
 
 import { createAsaasChargeForPaymentService } from "../services/asaas/asaasPaymentService.js";
@@ -26,6 +27,7 @@ import {
   updatePaymentBodySchema,
   generateMonthlyPaymentsBodySchema,
   createAsaasChargeBodySchema,
+  paymentOwnerUserIdParamsSchema,
 } from "../validations/paymentValidation.js";
 
 export const listPaymentsController = asyncHandler(
@@ -43,6 +45,16 @@ export const getPaymentByIdController = asyncHandler(
     const payment = await getPaymentByIdService(id);
 
     return res.status(200).json(payment);
+  },
+);
+
+export const getPaymentsByOwnerUserIdController = asyncHandler(
+  async (req: Request, res: Response) => {
+    const { owner_user_id } = paymentOwnerUserIdParamsSchema.parse(req.params);
+
+    const payments = await getPaymentsByOwnerUserIdService(owner_user_id);
+
+    return res.status(200).json(payments);
   },
 );
 

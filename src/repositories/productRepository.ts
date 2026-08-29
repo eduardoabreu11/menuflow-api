@@ -4,23 +4,25 @@ export type CreateProductDTO = {
   restaurant_id: string;
   category_id: string;
   name: string;
-  description?: string;
+  description?: string | null;
   price: number;
-  image_url?: string;
-  video_url?: string;
+  image_url?: string | null;
+  video_url?: string | null;
   is_promotion?: boolean;
   is_new?: boolean;
+  available_weekdays?: number[];
 };
 
 export type UpdateProductDTO = {
   category_id?: string;
   name?: string;
-  description?: string;
+  description?: string | null;
   price?: number;
-  image_url?: string;
-  video_url?: string;
+  image_url?: string | null;
+  video_url?: string | null;
   is_promotion?: boolean;
   is_new?: boolean;
+  available_weekdays?: number[];
 };
 
 export class ProductRepository {
@@ -36,9 +38,10 @@ export class ProductRepository {
         image_url,
         video_url,
         is_promotion,
-        is_new
+        is_new,
+        available_weekdays
       )
-      SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9
+      SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::smallint[]
       WHERE EXISTS (
         SELECT 1
         FROM categories
@@ -57,6 +60,7 @@ export class ProductRepository {
         data.video_url ?? null,
         data.is_promotion ?? false,
         data.is_new ?? false,
+        data.available_weekdays ?? [0, 1, 2, 3, 4, 5, 6],
       ],
     );
 
@@ -75,14 +79,15 @@ export class ProductRepository {
         image_url,
         video_url,
         is_promotion,
-        is_new
+        is_new,
+        available_weekdays
       )
-      SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9
+      SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::smallint[]
       WHERE EXISTS (
         SELECT 1
         FROM restaurants
         WHERE restaurants.id = $1
-          AND restaurants.owner_user_id = $10
+          AND restaurants.owner_user_id = $11
       )
       AND EXISTS (
         SELECT 1
@@ -102,6 +107,7 @@ export class ProductRepository {
         data.video_url ?? null,
         data.is_promotion ?? false,
         data.is_new ?? false,
+        data.available_weekdays ?? [0, 1, 2, 3, 4, 5, 6],
         ownerUserId,
       ],
     );
@@ -239,8 +245,9 @@ export class ProductRepository {
         video_url = COALESCE($6, video_url),
         is_promotion = COALESCE($7, is_promotion),
         is_new = COALESCE($8, is_new),
+        available_weekdays = COALESCE($9::smallint[], available_weekdays),
         updated_at = NOW()
-      WHERE id = $9
+      WHERE id = $10
         AND (
           $1::uuid IS NULL
           OR EXISTS (
@@ -261,6 +268,7 @@ export class ProductRepository {
         data.video_url ?? null,
         data.is_promotion ?? null,
         data.is_new ?? null,
+        data.available_weekdays ?? null,
         id,
       ],
     );
@@ -285,13 +293,14 @@ export class ProductRepository {
         video_url = COALESCE($6, video_url),
         is_promotion = COALESCE($7, is_promotion),
         is_new = COALESCE($8, is_new),
+        available_weekdays = COALESCE($9::smallint[], available_weekdays),
         updated_at = NOW()
-      WHERE products.id = $9
+      WHERE products.id = $10
         AND EXISTS (
           SELECT 1
           FROM restaurants
           WHERE restaurants.id = products.restaurant_id
-            AND restaurants.owner_user_id = $10
+            AND restaurants.owner_user_id = $11
         )
         AND (
           $1::uuid IS NULL
@@ -313,6 +322,7 @@ export class ProductRepository {
         data.video_url ?? null,
         data.is_promotion ?? null,
         data.is_new ?? null,
+        data.available_weekdays ?? null,
         id,
         ownerUserId,
       ],

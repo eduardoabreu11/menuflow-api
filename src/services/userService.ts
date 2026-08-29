@@ -115,6 +115,39 @@ export async function updateUser(id: string, data: UpdateUserData) {
   return user;
 }
 
+export async function updateOwnUser(
+  id: string,
+  data: {
+    name?: string;
+  },
+) {
+  const userExists = await findUserById(id);
+
+  if (!userExists) {
+    throw new AppError("Usuário não encontrado", 404);
+  }
+
+  const name = data.name?.trim();
+
+  if (!name) {
+    throw new AppError("Nome é obrigatório", 400);
+  }
+
+  if (name.length < 2) {
+    throw new AppError("Nome deve ter pelo menos 2 caracteres", 400);
+  }
+
+  const user = await updateUserById(id, {
+    name,
+  });
+
+  if (!user) {
+    throw new AppError("Usuário não encontrado", 404);
+  }
+
+  return user;
+}
+
 export async function activateUser(id: string) {
   const user = await activateUserById(id);
 

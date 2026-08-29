@@ -9,6 +9,7 @@ import {
   getUserById,
   loginUser,
   updateUser,
+  updateOwnUser,
 } from "../services/userService.js";
 
 import {
@@ -46,6 +47,20 @@ export async function me(req: Request, res: Response) {
   }
 
   const user = await getUserById(req.user.id);
+
+  return res.json(user);
+}
+
+export async function updateMe(req: Request, res: Response) {
+  if (!req.user) {
+    throw new AppError("Usuário não autenticado", 401);
+  }
+
+  const { name } = req.body;
+
+  const user = await updateOwnUser(req.user.id, {
+    name,
+  });
 
   return res.json(user);
 }

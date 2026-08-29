@@ -13,6 +13,7 @@ import {
   findSubscriptionByRestaurantId,
   listActiveSubscriptionsReadyForBilling,
   updateSubscriptionNextBillingDateById,
+  
 } from "../repositories/subscriptionRepository.js";
 
 import {
@@ -24,6 +25,7 @@ import {
   findPaymentsByRestaurantId,
   findPaymentsBySubscriptionId,
   listPayments,
+  findPaymentsByOwnerUserId,
   markPaymentAsPaidById,
   updatePaymentById,
   type Payment,
@@ -294,6 +296,10 @@ export async function getPaymentsByRestaurantIdService(restaurantId: string) {
   }
 
   return findPaymentsByRestaurantId(restaurantId);
+}
+
+export async function getPaymentsByOwnerUserIdService(ownerUserId: string) {
+  return findPaymentsByOwnerUserId(ownerUserId);
 }
 
 export async function getPaymentsBySubscriptionIdService(

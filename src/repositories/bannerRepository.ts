@@ -3,10 +3,18 @@ import { pool } from "../database/database.js";
 export type CreateBannerDTO = {
   restaurant_id: string;
   image_url: string;
+  mobile_image_url?: string | null;
+  available_weekdays?: number[];
+  desktop_is_active?: boolean;
+  mobile_is_active?: boolean;
 };
 
 export type UpdateBannerDTO = {
   image_url?: string;
+  mobile_image_url?: string | null;
+  available_weekdays?: number[];
+  desktop_is_active?: boolean;
+  mobile_is_active?: boolean;
 };
 
 export class BannerRepository {
@@ -15,34 +23,75 @@ export class BannerRepository {
       `
       INSERT INTO banners (
         restaurant_id,
-        image_url
+        image_url,
+        mobile_image_url,
+        available_weekdays,
+        desktop_is_active,
+        mobile_is_active
       )
-      VALUES ($1, $2)
+      VALUES (
+        $1,
+        $2,
+        $3,
+        $4::smallint[],
+        $5,
+        $6
+      )
       RETURNING *
       `,
-      [data.restaurant_id, data.image_url],
+      [
+        data.restaurant_id,
+        data.image_url,
+        data.mobile_image_url ?? null,
+        data.available_weekdays ?? [0, 1, 2, 3, 4, 5, 6],
+        data.desktop_is_active ?? true,
+        data.mobile_is_active ??
+          Boolean(data.mobile_image_url),
+      ],
     );
 
     return result.rows[0];
   }
 
-  async createForOwner(data: CreateBannerDTO, ownerUserId: string) {
+  async createForOwner(
+    data: CreateBannerDTO,
+    ownerUserId: string,
+  ) {
     const result = await pool.query(
       `
       INSERT INTO banners (
         restaurant_id,
-        image_url
+        image_url,
+        mobile_image_url,
+        available_weekdays,
+        desktop_is_active,
+        mobile_is_active
       )
-      SELECT $1, $2
+      SELECT
+        $1,
+        $2,
+        $3,
+        $4::smallint[],
+        $5,
+        $6
       WHERE EXISTS (
         SELECT 1
         FROM restaurants
         WHERE restaurants.id = $1
-          AND restaurants.owner_user_id = $3
+          AND restaurants.owner_user_id = $7
       )
       RETURNING *
       `,
-      [data.restaurant_id, data.image_url, ownerUserId],
+      [
+        data.restaurant_id,
+        data.image_url,
+        data.mobile_image_url ?? null,
+        data.available_weekdays ?? [0, 1, 2, 3, 4, 5, 6],
+        data.desktop_is_active ?? true,
+        data.mobile_is_active ??
+          Boolean(data.mobile_image_url),
+        ownerUserId,
+      ],
     );
 
     return result.rows[0];
@@ -87,7 +136,10 @@ export class BannerRepository {
     return result.rows[0];
   }
 
-  async findByIdForOwner(id: string, ownerUserId: string) {
+  async findByIdForOwner(
+    id: string,
+    ownerUserId: string,
+  ) {
     const result = await pool.query(
       `
       SELECT banners.*
@@ -174,16 +226,66 @@ export class BannerRepository {
   }
 
   async update(id: string, data: UpdateBannerDTO) {
+    const shouldUpdateMobileImage =
+      data.mobile_image_url !== undefined;
+
+    const shouldUpdateWeekdays =
+      data.available_weekdays !== undefined;
+
+    const shouldUpdateDesktopStatus =
+      data.desktop_is_active !== undefined;
+
+    const shouldUpdateMobileStatus =
+      data.mobile_is_active !== undefined;
+
     const result = await pool.query(
       `
       UPDATE banners
       SET
-        image_url = COALESCE($1, image_url),
+        image_url =
+          COALESCE($1, image_url),
+
+        mobile_image_url =
+          CASE
+            WHEN $2::boolean THEN $3
+            ELSE mobile_image_url
+          END,
+
+        available_weekdays =
+          CASE
+            WHEN $4::boolean THEN $5::smallint[]
+            ELSE available_weekdays
+          END,
+
+        desktop_is_active =
+          CASE
+            WHEN $6::boolean THEN $7
+            ELSE desktop_is_active
+          END,
+
+        mobile_is_active =
+          CASE
+            WHEN $8::boolean THEN $9
+            ELSE mobile_is_active
+          END,
+
         updated_at = NOW()
-      WHERE id = $2
+
+      WHERE id = $10
       RETURNING *
       `,
-      [data.image_url ?? null, id],
+      [
+        data.image_url ?? null,
+        shouldUpdateMobileImage,
+        data.mobile_image_url ?? null,
+        shouldUpdateWeekdays,
+        data.available_weekdays ?? null,
+        shouldUpdateDesktopStatus,
+        data.desktop_is_active ?? null,
+        shouldUpdateMobileStatus,
+        data.mobile_is_active ?? null,
+        id,
+      ],
     );
 
     return result.rows[0];
@@ -194,26 +296,84 @@ export class BannerRepository {
     ownerUserId: string,
     data: UpdateBannerDTO,
   ) {
+    const shouldUpdateMobileImage =
+      data.mobile_image_url !== undefined;
+
+    const shouldUpdateWeekdays =
+      data.available_weekdays !== undefined;
+
+    const shouldUpdateDesktopStatus =
+      data.desktop_is_active !== undefined;
+
+    const shouldUpdateMobileStatus =
+      data.mobile_is_active !== undefined;
+
     const result = await pool.query(
       `
       UPDATE banners
       SET
-        image_url = COALESCE($1, image_url),
+        image_url =
+          COALESCE($1, image_url),
+
+        mobile_image_url =
+          CASE
+            WHEN $2::boolean THEN $3
+            ELSE mobile_image_url
+          END,
+
+        available_weekdays =
+          CASE
+            WHEN $4::boolean THEN $5::smallint[]
+            ELSE available_weekdays
+          END,
+
+        desktop_is_active =
+          CASE
+            WHEN $6::boolean THEN $7
+            ELSE desktop_is_active
+          END,
+
+        mobile_is_active =
+          CASE
+            WHEN $8::boolean THEN $9
+            ELSE mobile_is_active
+          END,
+
         updated_at = NOW()
-      WHERE banners.id = $2
+
+      WHERE banners.id = $10
         AND EXISTS (
           SELECT 1
           FROM restaurants
           WHERE restaurants.id = banners.restaurant_id
-            AND restaurants.owner_user_id = $3
+            AND restaurants.owner_user_id = $11
         )
+
       RETURNING *
       `,
-      [data.image_url ?? null, id, ownerUserId],
+      [
+        data.image_url ?? null,
+        shouldUpdateMobileImage,
+        data.mobile_image_url ?? null,
+        shouldUpdateWeekdays,
+        data.available_weekdays ?? null,
+        shouldUpdateDesktopStatus,
+        data.desktop_is_active ?? null,
+        shouldUpdateMobileStatus,
+        data.mobile_is_active ?? null,
+        id,
+        ownerUserId,
+      ],
     );
 
     return result.rows[0];
   }
+
+  /*
+   * Métodos antigos de status geral.
+   * Mantidos temporariamente para não quebrar as rotas atuais
+   * /activate e /disable durante a transição.
+   */
 
   async activate(id: string) {
     const result = await pool.query(
@@ -231,7 +391,10 @@ export class BannerRepository {
     return result.rows[0];
   }
 
-  async activateForOwner(id: string, ownerUserId: string) {
+  async activateForOwner(
+    id: string,
+    ownerUserId: string,
+  ) {
     const result = await pool.query(
       `
       UPDATE banners
@@ -269,7 +432,10 @@ export class BannerRepository {
     return result.rows[0];
   }
 
-  async disableForOwner(id: string, ownerUserId: string) {
+  async disableForOwner(
+    id: string,
+    ownerUserId: string,
+  ) {
     const result = await pool.query(
       `
       UPDATE banners
@@ -304,7 +470,10 @@ export class BannerRepository {
     return result.rows[0];
   }
 
-  async deleteForOwner(id: string, ownerUserId: string) {
+  async deleteForOwner(
+    id: string,
+    ownerUserId: string,
+  ) {
     const result = await pool.query(
       `
       DELETE FROM banners

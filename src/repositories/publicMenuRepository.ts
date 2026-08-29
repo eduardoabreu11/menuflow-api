@@ -25,15 +25,34 @@ export class PublicMenuRepository {
     return result.rows[0];
   }
 
-  async findActiveBannersByRestaurantId(restaurant_id: string) {
+  async findActiveBannersByRestaurantId(
+    restaurant_id: string,
+  ) {
     const result = await pool.query(
       `
       SELECT
         id,
-        image_url
+        image_url,
+        mobile_image_url,
+        desktop_is_active,
+        mobile_is_active
       FROM banners
       WHERE restaurant_id = $1
-        AND is_active = true
+
+        AND (
+          desktop_is_active = true
+          OR mobile_is_active = true
+        )
+
+        AND (
+          EXTRACT(
+            DOW FROM
+            NOW() AT TIME ZONE 'America/Sao_Paulo'
+          )::smallint
+          =
+          ANY(available_weekdays)
+        )
+
       ORDER BY created_at DESC
       `,
       [restaurant_id],
@@ -42,7 +61,9 @@ export class PublicMenuRepository {
     return result.rows;
   }
 
-  async findActiveCategoriesWithProducts(restaurant_id: string) {
+  async findActiveCategoriesWithProducts(
+    restaurant_id: string,
+  ) {
     const result = await pool.query(
       `
       SELECT
@@ -59,17 +80,40 @@ export class PublicMenuRepository {
         p.video_url AS product_video_url,
         p.is_promotion AS product_is_promotion,
         p.is_new AS product_is_new
+
       FROM categories c
+
       LEFT JOIN products p
         ON p.category_id = c.id
         AND p.is_active = true
+
+        AND (
+          EXTRACT(
+            DOW FROM
+            NOW() AT TIME ZONE 'America/Sao_Paulo'
+          )::smallint
+          =
+          ANY(p.available_weekdays)
+        )
+
       WHERE c.restaurant_id = $1
         AND c.is_active = true
+
+        AND (
+          EXTRACT(
+            DOW FROM
+            NOW() AT TIME ZONE 'America/Sao_Paulo'
+          )::smallint
+          =
+          ANY(c.available_weekdays)
+        )
+
       ORDER BY
         CASE
           WHEN c.sort_order = 0 THEN 999999
           ELSE c.sort_order
         END ASC,
+
         c.created_at ASC,
         p.created_at DESC
       `,

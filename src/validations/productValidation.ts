@@ -1,5 +1,22 @@
 import { z } from "zod";
 
+const availableWeekdaysSchema = z
+  .array(
+    z.coerce
+      .number()
+      .int("Dia da semana inválido")
+      .min(0, "Dia da semana inválido")
+      .max(6, "Dia da semana inválido"),
+  )
+  .min(1, "Selecione pelo menos um dia da semana")
+  .max(7, "Selecione no máximo 7 dias")
+  .refine(
+    (days) => new Set(days).size === days.length,
+    {
+      message: "Os dias da semana não podem se repetir",
+    },
+  );
+
 export const createProductBodySchema = z
   .object({
     restaurant_id: z
@@ -45,8 +62,9 @@ export const createProductBodySchema = z
       .nullable(),
 
     is_promotion: z.boolean().optional(),
-
     is_new: z.boolean().optional(),
+
+    available_weekdays: availableWeekdaysSchema.optional(),
   })
   .strict();
 
@@ -94,8 +112,9 @@ export const updateProductBodySchema = z
       .nullable(),
 
     is_promotion: z.boolean().optional(),
-
     is_new: z.boolean().optional(),
+
+    available_weekdays: availableWeekdaysSchema.optional(),
   })
   .strict()
   .refine(
@@ -105,8 +124,7 @@ export const updateProductBodySchema = z
     },
   );
 
-
-  export const listProductsQuerySchema = z
+export const listProductsQuerySchema = z
   .object({
     restaurant_id: z
       .string()
