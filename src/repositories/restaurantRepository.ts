@@ -1,3 +1,4 @@
+
 import type { PoolClient } from "pg";
 import { pool } from "../database/database.js";
 
@@ -24,6 +25,10 @@ export type UpdateRestaurantData = {
   opening_hours?: string | undefined;
 };
 
+/* =====================================================
+   LISTAR RESTAURANTES
+===================================================== */
+
 export async function listRestaurants() {
   const result = await pool.query(`
     SELECT
@@ -31,14 +36,21 @@ export async function listRestaurants() {
       users.name AS owner_name,
       users.email AS owner_email
     FROM restaurants
-    INNER JOIN users ON users.id = restaurants.owner_user_id
+    INNER JOIN users
+      ON users.id = restaurants.owner_user_id
     ORDER BY restaurants.created_at DESC
   `);
 
   return result.rows;
 }
 
-export async function listRestaurantsForOwner(ownerUserId: string) {
+/* =====================================================
+   LISTAR RESTAURANTES DO PROPRIETÁRIO
+===================================================== */
+
+export async function listRestaurantsForOwner(
+  ownerUserId: string,
+) {
   const result = await pool.query(
     `
     SELECT
@@ -46,7 +58,8 @@ export async function listRestaurantsForOwner(ownerUserId: string) {
       users.name AS owner_name,
       users.email AS owner_email
     FROM restaurants
-    INNER JOIN users ON users.id = restaurants.owner_user_id
+    INNER JOIN users
+      ON users.id = restaurants.owner_user_id
     WHERE restaurants.owner_user_id = $1
     ORDER BY restaurants.created_at DESC
     `,
@@ -56,6 +69,10 @@ export async function listRestaurantsForOwner(ownerUserId: string) {
   return result.rows;
 }
 
+/* =====================================================
+   BUSCAR RESTAURANTE POR ID
+===================================================== */
+
 export async function findRestaurantById(id: string) {
   const result = await pool.query(
     `
@@ -64,7 +81,8 @@ export async function findRestaurantById(id: string) {
       users.name AS owner_name,
       users.email AS owner_email
     FROM restaurants
-    INNER JOIN users ON users.id = restaurants.owner_user_id
+    INNER JOIN users
+      ON users.id = restaurants.owner_user_id
     WHERE restaurants.id = $1
     `,
     [id],
@@ -72,6 +90,10 @@ export async function findRestaurantById(id: string) {
 
   return result.rows[0];
 }
+
+/* =====================================================
+   BUSCAR RESTAURANTE DO PROPRIETÁRIO
+===================================================== */
 
 export async function findRestaurantByIdForOwner(
   id: string,
@@ -84,7 +106,8 @@ export async function findRestaurantByIdForOwner(
       users.name AS owner_name,
       users.email AS owner_email
     FROM restaurants
-    INNER JOIN users ON users.id = restaurants.owner_user_id
+    INNER JOIN users
+      ON users.id = restaurants.owner_user_id
     WHERE restaurants.id = $1
       AND restaurants.owner_user_id = $2
     `,
@@ -94,7 +117,13 @@ export async function findRestaurantByIdForOwner(
   return result.rows[0];
 }
 
-export async function findRestaurantBySlug(slug: string) {
+/* =====================================================
+   BUSCAR RESTAURANTE POR SLUG
+===================================================== */
+
+export async function findRestaurantBySlug(
+  slug: string,
+) {
   const result = await pool.query(
     `
     SELECT *
@@ -107,7 +136,13 @@ export async function findRestaurantBySlug(slug: string) {
   return result.rows[0];
 }
 
-export async function findRestaurantByAsaasCustomerId(asaasCustomerId: string) {
+/* =====================================================
+   BUSCAR RESTAURANTE PELO CLIENTE ASAAS
+===================================================== */
+
+export async function findRestaurantByAsaasCustomerId(
+  asaasCustomerId: string,
+) {
   const result = await pool.query(
     `
     SELECT *
@@ -120,7 +155,13 @@ export async function findRestaurantByAsaasCustomerId(asaasCustomerId: string) {
   return result.rows[0];
 }
 
-export async function createRestaurant(data: CreateRestaurantData) {
+/* =====================================================
+   CRIAR RESTAURANTE
+===================================================== */
+
+export async function createRestaurant(
+  data: CreateRestaurantData,
+) {
   const result = await pool.query(
     `
     INSERT INTO restaurants (
@@ -153,7 +194,14 @@ export async function createRestaurant(data: CreateRestaurantData) {
   return result.rows[0];
 }
 
-export async function updateRestaurant(id: string, data: UpdateRestaurantData) {
+/* =====================================================
+   ATUALIZAR RESTAURANTE
+===================================================== */
+
+export async function updateRestaurant(
+  id: string,
+  data: UpdateRestaurantData,
+) {
   const result = await pool.query(
     `
     UPDATE restaurants
@@ -185,6 +233,10 @@ export async function updateRestaurant(id: string, data: UpdateRestaurantData) {
 
   return result.rows[0];
 }
+
+/* =====================================================
+   ATUALIZAR RESTAURANTE DO PROPRIETÁRIO
+===================================================== */
 
 export async function updateRestaurantForOwner(
   id: string,
@@ -225,6 +277,10 @@ export async function updateRestaurantForOwner(
   return result.rows[0];
 }
 
+/* =====================================================
+   ATUALIZAR CLIENTE ASAAS
+===================================================== */
+
 export async function updateRestaurantAsaasCustomerId(
   id: string,
   asaasCustomerId: string,
@@ -232,8 +288,9 @@ export async function updateRestaurantAsaasCustomerId(
   const result = await pool.query(
     `
     UPDATE restaurants
-    SET asaas_customer_id = $2,
-        updated_at = NOW()
+    SET
+      asaas_customer_id = $2,
+      updated_at = NOW()
     WHERE id = $1
     RETURNING *
     `,
@@ -243,15 +300,26 @@ export async function updateRestaurantAsaasCustomerId(
   return result.rows[0];
 }
 
+/* =====================================================
+   BLOQUEIO ADMINISTRATIVO INDIVIDUAL
+
+   - Registra bloqueio administrativo.
+   - Preserva bloqueio financeiro existente.
+===================================================== */
+
 export async function blockRestaurant(id: string) {
   const result = await pool.query(
     `
     UPDATE restaurants
     SET
       status = 'BLOCKED',
-      billing_blocked_at = NULL,
+      admin_blocked_at = COALESCE(
+        admin_blocked_at,
+        NOW()
+      ),
       updated_at = NOW()
     WHERE id = $1
+      AND status IN ('ACTIVE', 'BLOCKED')
     RETURNING *
     `,
     [id],
@@ -259,15 +327,31 @@ export async function blockRestaurant(id: string) {
 
   return result.rows[0];
 }
+
+/* =====================================================
+   ATIVAÇÃO ADMINISTRATIVA INDIVIDUAL
+
+   - Remove apenas o bloqueio administrativo.
+   - Não remove bloqueio financeiro.
+   - Se houver bloqueio financeiro, continua BLOCKED.
+===================================================== */
+
 export async function activateRestaurant(id: string) {
   const result = await pool.query(
     `
     UPDATE restaurants
     SET
-      status = 'ACTIVE',
-      billing_blocked_at = NULL,
+      admin_blocked_at = NULL,
+
+      status = CASE
+        WHEN billing_blocked_at IS NOT NULL
+          THEN 'BLOCKED'
+        ELSE 'ACTIVE'
+      END,
+
       updated_at = NOW()
     WHERE id = $1
+      AND status IN ('ACTIVE', 'BLOCKED')
     RETURNING *
     `,
     [id],
@@ -275,6 +359,10 @@ export async function activateRestaurant(id: string) {
 
   return result.rows[0];
 }
+
+/* =====================================================
+   EXCLUIR RESTAURANTE
+===================================================== */
 
 export async function deleteRestaurant(id: string) {
   const result = await pool.query(
@@ -289,7 +377,14 @@ export async function deleteRestaurant(id: string) {
   return result.rows[0];
 }
 
-export async function userOwnsRestaurant(userId: string, restaurantId: string) {
+/* =====================================================
+   VERIFICAR PROPRIEDADE
+===================================================== */
+
+export async function userOwnsRestaurant(
+  userId: string,
+  restaurantId: string,
+) {
   const result = await pool.query(
     `
     SELECT id
@@ -303,14 +398,34 @@ export async function userOwnsRestaurant(userId: string, restaurantId: string) {
   return Boolean(result.rows[0]);
 }
 
-export async function blockRestaurantsByOwnerUserId(ownerUserId: string) {
+/* =====================================================
+   BLOQUEIO ADMINISTRATIVO POR PROPRIETÁRIO
+
+   - Bloqueia restaurantes do proprietário.
+   - Registra bloqueio administrativo mesmo
+     quando já estão bloqueados financeiramente.
+===================================================== */
+
+export async function blockRestaurantsByOwnerUserId(
+  ownerUserId: string,
+) {
   const result = await pool.query(
     `
     UPDATE restaurants
-    SET status = 'BLOCKED',
-        updated_at = NOW()
+    SET
+      status = 'BLOCKED',
+
+      admin_blocked_at = COALESCE(
+        admin_blocked_at,
+        NOW()
+      ),
+
+      updated_at = NOW()
+
     WHERE owner_user_id = $1
-      AND status = 'ACTIVE'
+      AND status IN ('ACTIVE', 'BLOCKED')
+      AND admin_blocked_at IS NULL
+
     RETURNING *
     `,
     [ownerUserId],
@@ -319,15 +434,35 @@ export async function blockRestaurantsByOwnerUserId(ownerUserId: string) {
   return result.rows;
 }
 
-export async function activateRestaurantsByOwnerUserId(ownerUserId: string) {
+/* =====================================================
+   ATIVAÇÃO ADMINISTRATIVA POR PROPRIETÁRIO
+
+   - Remove bloqueio administrativo.
+   - Preserva bloqueio financeiro.
+   - Não libera restaurantes inadimplentes.
+===================================================== */
+
+export async function activateRestaurantsByOwnerUserId(
+  ownerUserId: string,
+) {
   const result = await pool.query(
     `
     UPDATE restaurants
-    SET status = 'ACTIVE',
-        updated_at = NOW()
+    SET
+      admin_blocked_at = NULL,
+
+      status = CASE
+        WHEN billing_blocked_at IS NOT NULL
+          THEN 'BLOCKED'
+        ELSE 'ACTIVE'
+      END,
+
+      updated_at = NOW()
+
     WHERE owner_user_id = $1
-      AND status = 'BLOCKED'
-      AND billing_blocked_at IS NULL
+      AND status IN ('ACTIVE', 'BLOCKED')
+      AND admin_blocked_at IS NOT NULL
+
     RETURNING *
     `,
     [ownerUserId],
@@ -336,21 +471,39 @@ export async function activateRestaurantsByOwnerUserId(ownerUserId: string) {
   return result.rows;
 }
 
-/** Block only the restaurant affected by recurring billing, not all of an owner's restaurants. */
+/* =====================================================
+   BLOQUEIO FINANCEIRO POR ASSINATURA
+
+   - Bloqueia somente o restaurante informado.
+   - Preserva bloqueio administrativo.
+   - Registra o bloqueio financeiro mesmo
+     se o restaurante já estiver bloqueado
+     administrativamente.
+===================================================== */
+
 export async function blockRestaurantForRecurringBilling(
   id: string,
   client?: PoolClient,
 ) {
   const db = client ?? pool;
+
   const result = await db.query(
     `
     UPDATE restaurants
-    SET status = 'BLOCKED',
-        billing_blocked_at = NOW(),
-        updated_at = NOW()
+    SET
+      status = 'BLOCKED',
+
+      billing_blocked_at = COALESCE(
+        billing_blocked_at,
+        NOW()
+      ),
+
+      updated_at = NOW()
+
     WHERE id = $1
-      AND status = 'ACTIVE'
+      AND status IN ('ACTIVE', 'BLOCKED')
       AND billing_blocked_at IS NULL
+
     RETURNING *
     `,
     [id],
@@ -359,21 +512,41 @@ export async function blockRestaurantForRecurringBilling(
   return result.rows[0] ?? null;
 }
 
-/** Only restore restaurants blocked specifically by recurring billing. */
+/* =====================================================
+   DESBLOQUEIO FINANCEIRO POR ASSINATURA
+
+   - Remove somente o bloqueio financeiro.
+   - Preserva bloqueio administrativo.
+   - Se estiver bloqueado pelo MASTER,
+     continua BLOCKED.
+   - Se não houver bloqueio administrativo,
+     volta para ACTIVE.
+===================================================== */
+
 export async function restoreRestaurantAfterRecurringBilling(
   id: string,
   client?: PoolClient,
 ) {
   const db = client ?? pool;
+
   const result = await db.query(
     `
     UPDATE restaurants
-    SET status = 'ACTIVE',
-        billing_blocked_at = NULL,
-        updated_at = NOW()
+    SET
+      billing_blocked_at = NULL,
+
+      status = CASE
+        WHEN admin_blocked_at IS NOT NULL
+          THEN 'BLOCKED'
+        ELSE 'ACTIVE'
+      END,
+
+      updated_at = NOW()
+
     WHERE id = $1
       AND status = 'BLOCKED'
       AND billing_blocked_at IS NOT NULL
+
     RETURNING *
     `,
     [id],

@@ -46,6 +46,10 @@ import {
 } from "../validations/accountValidation.js";
 
 import {
+  listMyBillingPaymentsController,
+} from "../controllers/ownerBillingController.js";
+
+import {
   createUserBodySchema,
   updateUserBodySchema,
 } from "../validations/userValidation.js";
@@ -300,6 +304,13 @@ router.post("/webhooks/asaas", asyncHandler(handleAsaasWebhook));
 /* =========================
    COBRANÇAS MANUAIS - MASTER
 ========================= */
+
+router.get(
+  "/billing/my-payments",
+  authMiddleware,
+  requireRole("RESTAURANT_OWNER"),
+  asyncHandler(listMyBillingPaymentsController),
+);
 
 router.use(
   "/admin/manual-charges",

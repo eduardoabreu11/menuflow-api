@@ -1,3 +1,4 @@
+
 import { pool } from "../../database/database.js";
 
 import {
@@ -10,6 +11,7 @@ type LocalAccessRow = {
   subscription_status: string;
   restaurant_id: string;
   restaurant_status: string;
+  admin_blocked_at: Date | null;
   billing_blocked_at: Date | null;
 };
 
@@ -18,18 +20,63 @@ export type EnforcementResult = AccessResult & {
   restaurantChanged: boolean;
 };
 
-/**
- * Avalia e, quando explicitamente autorizado,
- * aplica a decisão financeira ao restaurante.
- *
- * Segurança:
- * - Somente Sandbox.
- * - Simulação por padrão.
- * - Nunca reativa assinatura cancelada.
- * - Nunca remove bloqueio administrativo.
- * - Modifica somente o restaurante vinculado.
- * - Usa transação e bloqueio de linhas.
- */
+function buildResult(
+  evaluation: AccessResult,
+  overrides: Partial<EnforcementResult> = {},
+): EnforcementResult {
+  return {
+    ...evaluation,
+    applied: false,
+    subscriptionChanged: false,
+    restaurantChanged: false,
+    ...overrides,
+  };
+}
+
+function requiresReview(
+  evaluation: AccessResult,
+  reason: string,
+): EnforcementResult {
+  return buildResult(evaluation, {
+    decision: "REVIEW",
+    reason,
+  });
+}
+
+function hasConsistentRestaurantState(
+  restaurant: LocalAccessRow,
+): boolean {
+  const hasAdminBlock =
+    restaurant.admin_blocked_at !== null;
+
+  const hasBillingBlock =
+    restaurant.billing_blocked_at !== null;
+
+  if (
+    restaurant.restaurant_status !== "ACTIVE" &&
+    restaurant.restaurant_status !== "BLOCKED"
+  ) {
+    return false;
+  }
+
+  if (restaurant.restaurant_status === "ACTIVE") {
+    return !hasAdminBlock && !hasBillingBlock;
+  }
+
+  return hasAdminBlock || hasBillingBlock;
+}
+
+/* =====================================================
+   CONTROLE DE ACESSO POR ASSINATURA ASAAS
+
+   - Somente Sandbox
+   - Desativado por padrão
+   - Preserva bloqueios administrativos
+   - Preserva assinaturas canceladas
+   - Usa transação e bloqueio de linhas
+   - Reavalia a situação antes de aplicar
+===================================================== */
+
 export async function enforceAsaasSubscriptionAccess(
   asaasSubscriptionId: string,
 ): Promise<EnforcementResult> {
@@ -39,21 +86,19 @@ export async function enforceAsaasSubscriptionAccess(
     );
   }
 
-  // A avaliação consulta o Asaas e verifica todas
-  // as mensalidades vencidas antes de decidir.
+  /* =================================================
+     1. AVALIAR A SITUAÇÃO FINANCEIRA
+  ================================================= */
+
   const evaluation =
     await reconcileAsaasSubscriptionAccess(
       asaasSubscriptionId,
     );
 
-  const defaultResult = {
-    ...evaluation,
-    applied: false,
-    subscriptionChanged: false,
-    restaurantChanged: false,
-  };
+  const defaultResult = buildResult(evaluation);
 
-  // Decisões incertas não podem alterar acessos.
+  // Não alterar nada em situações incertas
+  // ou durante o prazo de tolerância.
   if (
     evaluation.decision !== "ACTIVE" &&
     evaluation.decision !== "OVERDUE"
@@ -61,15 +106,18 @@ export async function enforceAsaasSubscriptionAccess(
     return defaultResult;
   }
 
-  // Nenhuma operação financeira é aplicada
-  // enquanto a variável estiver desligada.
+  /* =================================================
+     2. PROTEGER CONTRA EXECUÇÃO NÃO AUTORIZADA
+  ================================================= */
+
   if (
     process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT !==
     "true"
   ) {
     return {
       ...defaultResult,
-      reason: `${evaluation.reason} - aplicação desativada`,
+      reason:
+        `${evaluation.reason} - aplicação desativada`,
     };
   }
 
@@ -78,15 +126,19 @@ export async function enforceAsaasSubscriptionAccess(
   try {
     await client.query("BEGIN");
 
-    // Trava exclusivamente a assinatura,
-    // o restaurante e a sessão vinculados.
+    /* ===============================================
+       3. TRAVAR ASSINATURA E RESTAURANTE
+    =============================================== */
+
     const result = await client.query<LocalAccessRow>(
       `
       SELECT
         s.id AS subscription_id,
         s.status AS subscription_status,
         s.restaurant_id,
+
         r.status AS restaurant_status,
+        r.admin_blocked_at,
         r.billing_blocked_at
 
       FROM subscriptions s
@@ -114,55 +166,83 @@ export async function enforceAsaasSubscriptionAccess(
     if (result.rows.length !== 1) {
       await client.query("ROLLBACK");
 
-      return {
-        ...defaultResult,
-        decision: "REVIEW",
-        reason:
-          "Vínculo local ausente ou ambíguo",
-      };
+      return requiresReview(
+        evaluation,
+        "Vínculo local ausente ou ambíguo",
+      );
     }
 
     const local = result.rows[0]!;
 
-    // Uma assinatura PENDING ou CANCELED
-    // não pode ser reativada por esta rotina.
+    /* ===============================================
+       4. VALIDAR O ESTADO LOCAL
+    =============================================== */
+
     if (
-      !["ACTIVE", "OVERDUE"].includes(
-        local.subscription_status,
+      local.subscription_status !== "ACTIVE" &&
+      local.subscription_status !== "OVERDUE"
+    ) {
+      await client.query("ROLLBACK");
+
+      return requiresReview(
+        evaluation,
+        "Status da assinatura não permite alteração automática",
+      );
+    }
+
+    if (!hasConsistentRestaurantState(local)) {
+      await client.query("ROLLBACK");
+
+      return requiresReview(
+        evaluation,
+        "Estado de bloqueio do restaurante inconsistente",
+      );
+    }
+
+    /* ===============================================
+       5. REAVALIAR A SITUAÇÃO FINANCEIRA
+
+       Evita aplicar automaticamente uma decisão
+       que mudou entre a primeira avaliação
+       e a obtenção dos bloqueios locais.
+    =============================================== */
+
+    const freshEvaluation =
+      await reconcileAsaasSubscriptionAccess(
+        asaasSubscriptionId,
+      );
+
+    const decisionChanged =
+      freshEvaluation.decision !== evaluation.decision;
+
+    const paymentChanged =
+      freshEvaluation.paymentId !== evaluation.paymentId ||
+      freshEvaluation.dueDate !== evaluation.dueDate;
+
+    if (
+      decisionChanged ||
+      paymentChanged ||
+      (
+        freshEvaluation.decision !== "ACTIVE" &&
+        freshEvaluation.decision !== "OVERDUE"
       )
     ) {
       await client.query("ROLLBACK");
 
-      return {
-        ...defaultResult,
-        decision: "REVIEW",
-        reason:
-          "Status da assinatura local não permite alteração automática",
-      };
-    }
-
-    // Estado inconsistente: há marca de bloqueio
-    // financeiro, mas restaurante não está bloqueado.
-    if (
-      local.billing_blocked_at !== null &&
-      local.restaurant_status !== "BLOCKED"
-    ) {
-      await client.query("ROLLBACK");
-
-      return {
-        ...defaultResult,
-        decision: "REVIEW",
-        reason:
-          "Estado de bloqueio financeiro inconsistente",
-      };
+      return requiresReview(
+        freshEvaluation,
+        "Situação financeira mudou durante a avaliação; nova verificação necessária",
+      );
     }
 
     let subscriptionChanged = false;
     let restaurantChanged = false;
 
-    if (evaluation.decision === "OVERDUE") {
-      // Marcar somente esta assinatura
-      // como inadimplente.
+    /* ===============================================
+       6. BLOQUEIO FINANCEIRO
+    =============================================== */
+
+    if (freshEvaluation.decision === "OVERDUE") {
       const subscriptionUpdate =
         await client.query(
           `
@@ -170,6 +250,7 @@ export async function enforceAsaasSubscriptionAccess(
           SET
             status = 'OVERDUE',
             updated_at = NOW()
+
           WHERE id = $1
             AND status = 'ACTIVE'
           `,
@@ -179,21 +260,26 @@ export async function enforceAsaasSubscriptionAccess(
       subscriptionChanged =
         (subscriptionUpdate.rowCount ?? 0) > 0;
 
-      // Bloquear exclusivamente o restaurante
-      // desta assinatura.
+      // Marca o bloqueio financeiro mesmo se
+      // o MASTER já bloqueou o restaurante.
       //
-      // Se já estiver bloqueado manualmente,
-      // não sobrescrever o motivo.
+      // Não altera admin_blocked_at.
       const restaurantUpdate =
         await client.query(
           `
           UPDATE restaurants
           SET
             status = 'BLOCKED',
-            billing_blocked_at = NOW(),
+
+            billing_blocked_at = COALESCE(
+              billing_blocked_at,
+              NOW()
+            ),
+
             updated_at = NOW()
+
           WHERE id = $1
-            AND status = 'ACTIVE'
+            AND status IN ('ACTIVE', 'BLOCKED')
             AND billing_blocked_at IS NULL
           `,
           [local.restaurant_id],
@@ -203,9 +289,11 @@ export async function enforceAsaasSubscriptionAccess(
         (restaurantUpdate.rowCount ?? 0) > 0;
     }
 
-    if (evaluation.decision === "ACTIVE") {
-      // A assinatura só volta a ACTIVE
-      // se estava inadimplente.
+    /* ===============================================
+       7. DESBLOQUEIO FINANCEIRO
+    =============================================== */
+
+    if (freshEvaluation.decision === "ACTIVE") {
       const subscriptionUpdate =
         await client.query(
           `
@@ -213,6 +301,7 @@ export async function enforceAsaasSubscriptionAccess(
           SET
             status = 'ACTIVE',
             updated_at = NOW()
+
           WHERE id = $1
             AND status = 'OVERDUE'
           `,
@@ -222,18 +311,25 @@ export async function enforceAsaasSubscriptionAccess(
       subscriptionChanged =
         (subscriptionUpdate.rowCount ?? 0) > 0;
 
-      // Só desbloqueia um restaurante marcado
-      // anteriormente pelo bloqueio financeiro.
+      // Remove somente o motivo financeiro.
       //
-      // Bloqueios administrativos permanecem.
+      // Se o MASTER tiver bloqueado,
+      // o restaurante permanece BLOCKED.
       const restaurantUpdate =
         await client.query(
           `
           UPDATE restaurants
           SET
-            status = 'ACTIVE',
             billing_blocked_at = NULL,
+
+            status = CASE
+              WHEN admin_blocked_at IS NOT NULL
+                THEN 'BLOCKED'
+              ELSE 'ACTIVE'
+            END,
+
             updated_at = NOW()
+
           WHERE id = $1
             AND status = 'BLOCKED'
             AND billing_blocked_at IS NOT NULL
@@ -245,10 +341,13 @@ export async function enforceAsaasSubscriptionAccess(
         (restaurantUpdate.rowCount ?? 0) > 0;
     }
 
+    /* ===============================================
+       8. CONFIRMAR TRANSAÇÃO
+    =============================================== */
+
     await client.query("COMMIT");
 
-    return {
-      ...evaluation,
+    return buildResult(freshEvaluation, {
       applied: true,
       subscriptionChanged,
       restaurantChanged,
@@ -256,7 +355,7 @@ export async function enforceAsaasSubscriptionAccess(
         subscriptionChanged || restaurantChanged
           ? "Decisão financeira aplicada com sucesso"
           : "O banco já estava no estado esperado",
-    };
+    });
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
