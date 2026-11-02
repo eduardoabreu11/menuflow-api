@@ -36,6 +36,10 @@ import {
   syncAdminAsaasManualChargeById,
 } from "../services/asaas/asaasManualChargeSyncService.js";
 
+import {
+  reviewAsaasAccessAfterPayment,
+} from "../services/asaas/asaasPaymentAccessReviewService.js";
+
 type ManualCharge = {
   id: string;
   asaas_payment_id: string | null;
@@ -43,6 +47,10 @@ type ManualCharge = {
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/* =====================================================
+   VALIDAR TOKEN DO WEBHOOK
+===================================================== */
 
 function validateWebhookToken(
   receivedToken: string | undefined,
@@ -82,7 +90,6 @@ export async function handleAsaasWebhook(
     "asaas-access-token",
   );
 
-  // Protege todos os tipos de evento.
   validateWebhookToken(receivedToken);
 
   const event =
@@ -123,12 +130,15 @@ export async function handleAsaasWebhook(
   ===================================================== */
 
   if (event.startsWith("PAYMENT_")) {
-    // Valida, registra e identifica duplicidades.
     const receipt =
       await recordAsaasPaymentWebhookInboxService(
         req.body,
         receivedToken,
       );
+
+    /* =================================================
+       EVENTO JÁ PROCESSADO
+    ================================================= */
 
     if (receipt.alreadyProcessed) {
       return res.status(200).json({
@@ -161,12 +171,15 @@ export async function handleAsaasWebhook(
           SELECT
             id,
             asaas_payment_id
+
           FROM admin_manual_charges
+
           WHERE provider = 'ASAAS'
             AND (
               asaas_payment_id = $1
               OR id = $2::uuid
             )
+
           LIMIT 2
           `,
           [
@@ -193,7 +206,8 @@ export async function handleAsaasWebhook(
 
       if (manual) {
         if (
-          manual.asaas_payment_id !== receipt.paymentId
+          manual.asaas_payment_id !==
+          receipt.paymentId
         ) {
           return res.status(200).json({
             received: true,
@@ -204,8 +218,6 @@ export async function handleAsaasWebhook(
         }
 
         try {
-          // Consulta o status atual no Asaas.
-          // Não confia apenas no evento recebido.
           const sync =
             await syncAdminAsaasManualChargeById(
               manual.id,
@@ -246,8 +258,6 @@ export async function handleAsaasWebhook(
             error,
           );
 
-          // O evento já foi salvo na inbox.
-          // O worker poderá tentar novamente.
           return res.status(200).json({
             received: true,
             event: receipt.eventName,
@@ -273,18 +283,56 @@ export async function handleAsaasWebhook(
         });
       }
 
-      // Associa a cobrança à assinatura local.
+      /* =============================================
+         1. CONCILIAR ASSINATURA
+      ============================================= */
+
       const reconciliation =
         await reconcileAsaasPaymentById(
           receipt.paymentId,
         );
 
-      // Consulta e sincroniza o pagamento atual.
+      /* =============================================
+         2. SINCRONIZAR PAGAMENTO
+      ============================================= */
+
       const sync =
         await syncAsaasRecurringPayment(
           receipt.paymentId,
           receipt.eventId,
         );
+
+      /* =============================================
+         3. REAVALIAR ACESSO APÓS PAGAMENTO
+
+         A mensalidade já foi registrada no banco.
+
+         Uma falha nesta etapa não desfaz a
+         sincronização financeira nem provoca
+         processamento duplicado do webhook.
+      ============================================= */
+
+      if (
+        sync.processed &&
+        !sync.duplicate &&
+        sync.status === "PAID" &&
+        sync.paymentId
+      ) {
+        try {
+          await reviewAsaasAccessAfterPayment(
+            sync.paymentId,
+          );
+        } catch (error) {
+          console.error(
+            "[ASAAS ACCESS] Falha na reavaliação:",
+            error,
+          );
+        }
+      }
+
+      /* =============================================
+         4. RESPONDER AO ASAAS
+      ============================================= */
 
       return res.status(200).json({
         received: true,
@@ -298,11 +346,6 @@ export async function handleAsaasWebhook(
        PAGAMENTOS SEM VÍNCULO RECONHECIDO
     ================================================= */
 
-    // Não utilizar mais o financeiro legado.
-    // Não criar cobrança nem marcar pagamento
-    // como pago sem vínculo confiável.
-    //
-    // O evento permanece na inbox para análise.
     console.warn(
       "[ASAAS] Pagamento sem vínculo:",
       receipt.paymentId,

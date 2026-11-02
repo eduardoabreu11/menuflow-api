@@ -6,6 +6,10 @@ import {
   type AccessResult,
 } from "./asaasSubscriptionAccessService.js";
 
+/* =====================================================
+   TIPOS
+===================================================== */
+
 type LocalAccessRow = {
   subscription_id: string;
   subscription_status: string;
@@ -15,10 +19,30 @@ type LocalAccessRow = {
   billing_blocked_at: Date | null;
 };
 
+type AdvisoryLockRow = {
+  acquired: boolean;
+};
+
 export type EnforcementResult = AccessResult & {
   subscriptionChanged: boolean;
   restaurantChanged: boolean;
 };
+
+/* =====================================================
+   CONFIGURAÇÃO
+
+   Identificador reservado para os locks de
+   reavaliação financeira do Serviu.
+
+   O hash identifica a assinatura dentro
+   desse namespace.
+===================================================== */
+
+const ACCESS_LOCK_NAMESPACE = 617301;
+
+/* =====================================================
+   FUNÇÕES AUXILIARES
+===================================================== */
 
 function buildResult(
   evaluation: AccessResult,
@@ -41,6 +65,15 @@ function requiresReview(
     decision: "REVIEW",
     reason,
   });
+}
+
+function isApplicableDecision(
+  evaluation: AccessResult,
+): boolean {
+  return (
+    evaluation.decision === "ACTIVE" ||
+    evaluation.decision === "OVERDUE"
+  );
 }
 
 function hasConsistentRestaurantState(
@@ -66,29 +99,62 @@ function hasConsistentRestaurantState(
   return hasAdminBlock || hasBillingBlock;
 }
 
+function evaluationsMatch(
+  previous: AccessResult,
+  current: AccessResult,
+): boolean {
+  return (
+    previous.decision === current.decision &&
+    previous.paymentId === current.paymentId &&
+    previous.dueDate === current.dueDate
+  );
+}
+
 /* =====================================================
    CONTROLE DE ACESSO POR ASSINATURA ASAAS
 
+   REGRAS:
+
    - Somente Sandbox
    - Desativado por padrão
+   - Não altera assinaturas canceladas
    - Preserva bloqueios administrativos
-   - Preserva assinaturas canceladas
-   - Usa transação e bloqueio de linhas
-   - Reavalia a situação antes de aplicar
+   - Não bloqueia durante prazo de tolerância
+   - Não altera o banco em situações incertas
+   - Não consulta o Asaas dentro de transações
+   - Serializa execuções do próprio enforcement
+     para a mesma assinatura
+
+   IMPORTANTE:
+
+   O advisory lock coordena execuções deste
+   serviço. Ele não torna atômicas as mudanças
+   externas que acontecem no Asaas.
+
+   A reavaliação periódica continua necessária.
 ===================================================== */
 
 export async function enforceAsaasSubscriptionAccess(
   asaasSubscriptionId: string,
 ): Promise<EnforcementResult> {
+  /* =====================================================
+     1. VALIDAR AMBIENTE
+  ===================================================== */
+
   if (process.env.ASAAS_ENV !== "sandbox") {
     throw new Error(
       "Controle automático permitido somente no Sandbox",
     );
   }
 
-  /* =================================================
-     1. AVALIAR A SITUAÇÃO FINANCEIRA
-  ================================================= */
+  /* =====================================================
+     2. PRIMEIRA AVALIAÇÃO ASAAS
+
+     Também permite realizar o DRY RUN quando
+     o enforcement está desativado.
+
+     Nenhuma transação é aberta aqui.
+  ===================================================== */
 
   const evaluation =
     await reconcileAsaasSubscriptionAccess(
@@ -97,18 +163,13 @@ export async function enforceAsaasSubscriptionAccess(
 
   const defaultResult = buildResult(evaluation);
 
-  // Não alterar nada em situações incertas
-  // ou durante o prazo de tolerância.
-  if (
-    evaluation.decision !== "ACTIVE" &&
-    evaluation.decision !== "OVERDUE"
-  ) {
+  if (!isApplicableDecision(evaluation)) {
     return defaultResult;
   }
 
-  /* =================================================
-     2. PROTEGER CONTRA EXECUÇÃO NÃO AUTORIZADA
-  ================================================= */
+  /* =====================================================
+     3. VERIFICAR FLAG DE SEGURANÇA
+  ===================================================== */
 
   if (
     process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT !==
@@ -121,132 +182,208 @@ export async function enforceAsaasSubscriptionAccess(
     };
   }
 
+  /* =====================================================
+     4. RESERVAR CONEXÃO POSTGRESQL
+
+     Advisory lock de sessão:
+
+     - Não bloqueia linhas das tabelas.
+     - Impede duas execuções deste serviço
+       de aplicar decisões simultaneamente
+       à mesma assinatura.
+     - É liberado no bloco finally.
+
+     Não usamos o advisory lock como substituto
+     das validações e do FOR UPDATE.
+  ===================================================== */
+
   const client = await pool.connect();
 
+  let advisoryLockAcquired = false;
+  let transactionOpen = false;
+  let destroyConnection = false;
+
   try {
-    await client.query("BEGIN");
+    /* =================================================
+       5. TENTAR O ADVISORY LOCK
 
-    /* ===============================================
-       3. TRAVAR ASSINATURA E RESTAURANTE
-    =============================================== */
+       Não aguarda indefinidamente.
 
-    const result = await client.query<LocalAccessRow>(
-      `
-      SELECT
-        s.id AS subscription_id,
-        s.status AS subscription_status,
-        s.restaurant_id,
+       Se outra reavaliação estiver acontecendo,
+       esta execução retorna REVIEW.
+    ================================================= */
 
-        r.status AS restaurant_status,
-        r.admin_blocked_at,
-        r.billing_blocked_at
+    const advisoryLock =
+      await client.query<AdvisoryLockRow>(
+        `
+        SELECT pg_try_advisory_lock(
+          $1::integer,
+          hashtext($2::text)
+        ) AS acquired
+        `,
+        [
+          ACCESS_LOCK_NAMESPACE,
+          asaasSubscriptionId,
+        ],
+      );
 
-      FROM subscriptions s
-
-      INNER JOIN restaurants r
-        ON r.id = s.restaurant_id
-       AND r.owner_user_id = s.owner_user_id
-
-      INNER JOIN asaas_checkout_sessions c
-        ON c.subscription_id = s.id
-       AND c.restaurant_id = s.restaurant_id
-       AND c.owner_user_id = s.owner_user_id
-       AND c.asaas_subscription_id =
-           s.asaas_subscription_id
-
-      WHERE s.asaas_subscription_id = $1
-        AND c.status = 'PAID'
-        AND c.asaas_customer_id IS NOT NULL
-
-      FOR UPDATE OF s, r, c
-      `,
-      [asaasSubscriptionId],
-    );
-
-    if (result.rows.length !== 1) {
-      await client.query("ROLLBACK");
-
+    if (!advisoryLock.rows[0]?.acquired) {
       return requiresReview(
         evaluation,
-        "Vínculo local ausente ou ambíguo",
+        "Outra reavaliação financeira está em andamento",
       );
     }
 
-    const local = result.rows[0]!;
+    advisoryLockAcquired = true;
 
-    /* ===============================================
-       4. VALIDAR O ESTADO LOCAL
-    =============================================== */
+    /* =================================================
+       6. REAVALIAR NO ASAAS
 
-    if (
-      local.subscription_status !== "ACTIVE" &&
-      local.subscription_status !== "OVERDUE"
-    ) {
-      await client.query("ROLLBACK");
+       A nova avaliação acontece depois de
+       obter o advisory lock.
 
-      return requiresReview(
-        evaluation,
-        "Status da assinatura não permite alteração automática",
-      );
-    }
-
-    if (!hasConsistentRestaurantState(local)) {
-      await client.query("ROLLBACK");
-
-      return requiresReview(
-        evaluation,
-        "Estado de bloqueio do restaurante inconsistente",
-      );
-    }
-
-    /* ===============================================
-       5. REAVALIAR A SITUAÇÃO FINANCEIRA
-
-       Evita aplicar automaticamente uma decisão
-       que mudou entre a primeira avaliação
-       e a obtenção dos bloqueios locais.
-    =============================================== */
+       Ainda NÃO existe transação PostgreSQL
+       nem bloqueio de linhas neste momento.
+    ================================================= */
 
     const freshEvaluation =
       await reconcileAsaasSubscriptionAccess(
         asaasSubscriptionId,
       );
 
-    const decisionChanged =
-      freshEvaluation.decision !== evaluation.decision;
-
-    const paymentChanged =
-      freshEvaluation.paymentId !== evaluation.paymentId ||
-      freshEvaluation.dueDate !== evaluation.dueDate;
+    if (!isApplicableDecision(freshEvaluation)) {
+      return buildResult(freshEvaluation);
+    }
 
     if (
-      decisionChanged ||
-      paymentChanged ||
-      (
-        freshEvaluation.decision !== "ACTIVE" &&
-        freshEvaluation.decision !== "OVERDUE"
+      !evaluationsMatch(
+        evaluation,
+        freshEvaluation,
       )
     ) {
-      await client.query("ROLLBACK");
-
       return requiresReview(
         freshEvaluation,
         "Situação financeira mudou durante a avaliação; nova verificação necessária",
       );
     }
 
+    /* =================================================
+       7. INICIAR TRANSAÇÃO CURTA
+
+       A partir daqui não fazemos consultas
+       externas ao Asaas.
+    ================================================= */
+
+    await client.query("BEGIN");
+    transactionOpen = true;
+
+    // Evita aguardar indefinidamente por linhas
+    // que estejam ocupadas por outras transações.
+    await client.query(
+      "SET LOCAL lock_timeout = '5s'",
+    );
+
+    /* =================================================
+       8. TRAVAR ASSINATURA, RESTAURANTE E CHECKOUT
+    ================================================= */
+
+    const result =
+      await client.query<LocalAccessRow>(
+        `
+        SELECT
+          s.id AS subscription_id,
+          s.status AS subscription_status,
+          s.restaurant_id,
+
+          r.status AS restaurant_status,
+          r.admin_blocked_at,
+          r.billing_blocked_at
+
+        FROM subscriptions s
+
+        INNER JOIN restaurants r
+          ON r.id = s.restaurant_id
+         AND r.owner_user_id = s.owner_user_id
+
+        INNER JOIN asaas_checkout_sessions c
+          ON c.subscription_id = s.id
+         AND c.restaurant_id = s.restaurant_id
+         AND c.owner_user_id = s.owner_user_id
+         AND c.asaas_subscription_id =
+             s.asaas_subscription_id
+
+        WHERE s.asaas_subscription_id = $1
+          AND c.status = 'PAID'
+          AND c.asaas_customer_id IS NOT NULL
+
+        FOR UPDATE OF s, r, c
+        `,
+        [asaasSubscriptionId],
+      );
+
+    if (result.rows.length !== 1) {
+      await client.query("ROLLBACK");
+      transactionOpen = false;
+
+      return requiresReview(
+        freshEvaluation,
+        "Vínculo local ausente ou ambíguo",
+      );
+    }
+
+    const local = result.rows[0]!;
+
+    /* =================================================
+       9. VALIDAR ASSINATURA LOCAL
+
+       Não reativar assinaturas canceladas
+       ou em estados não reconhecidos.
+    ================================================= */
+
+    if (
+      local.subscription_status !== "ACTIVE" &&
+      local.subscription_status !== "OVERDUE"
+    ) {
+      await client.query("ROLLBACK");
+      transactionOpen = false;
+
+      return requiresReview(
+        freshEvaluation,
+        "Status da assinatura não permite alteração automática",
+      );
+    }
+
+    /* =================================================
+       10. VALIDAR BLOQUEIOS DO RESTAURANTE
+    ================================================= */
+
+    if (!hasConsistentRestaurantState(local)) {
+      await client.query("ROLLBACK");
+      transactionOpen = false;
+
+      return requiresReview(
+        freshEvaluation,
+        "Estado de bloqueio do restaurante inconsistente",
+      );
+    }
+
     let subscriptionChanged = false;
     let restaurantChanged = false;
 
-    /* ===============================================
-       6. BLOQUEIO FINANCEIRO
-    =============================================== */
+    /* =================================================
+       11. APLICAR BLOQUEIO FINANCEIRO
+    ================================================= */
 
     if (freshEvaluation.decision === "OVERDUE") {
+      /* =============================================
+         11.1. ASSINATURA
+      ============================================= */
+
       const subscriptionUpdate =
         await client.query(
           `
           UPDATE subscriptions
+
           SET
             status = 'OVERDUE',
             updated_at = NOW()
@@ -260,14 +397,20 @@ export async function enforceAsaasSubscriptionAccess(
       subscriptionChanged =
         (subscriptionUpdate.rowCount ?? 0) > 0;
 
-      // Marca o bloqueio financeiro mesmo se
-      // o MASTER já bloqueou o restaurante.
-      //
-      // Não altera admin_blocked_at.
+      /* =============================================
+         11.2. RESTAURANTE
+
+         Não altera admin_blocked_at.
+
+         Mesmo que o MASTER já tenha bloqueado,
+         registra também o motivo financeiro.
+      ============================================= */
+
       const restaurantUpdate =
         await client.query(
           `
           UPDATE restaurants
+
           SET
             status = 'BLOCKED',
 
@@ -279,7 +422,12 @@ export async function enforceAsaasSubscriptionAccess(
             updated_at = NOW()
 
           WHERE id = $1
-            AND status IN ('ACTIVE', 'BLOCKED')
+
+            AND status IN (
+              'ACTIVE',
+              'BLOCKED'
+            )
+
             AND billing_blocked_at IS NULL
           `,
           [local.restaurant_id],
@@ -289,15 +437,20 @@ export async function enforceAsaasSubscriptionAccess(
         (restaurantUpdate.rowCount ?? 0) > 0;
     }
 
-    /* ===============================================
-       7. DESBLOQUEIO FINANCEIRO
-    =============================================== */
+    /* =================================================
+       12. APLICAR DESBLOQUEIO FINANCEIRO
+    ================================================= */
 
     if (freshEvaluation.decision === "ACTIVE") {
+      /* =============================================
+         12.1. ASSINATURA
+      ============================================= */
+
       const subscriptionUpdate =
         await client.query(
           `
           UPDATE subscriptions
+
           SET
             status = 'ACTIVE',
             updated_at = NOW()
@@ -311,14 +464,23 @@ export async function enforceAsaasSubscriptionAccess(
       subscriptionChanged =
         (subscriptionUpdate.rowCount ?? 0) > 0;
 
-      // Remove somente o motivo financeiro.
-      //
-      // Se o MASTER tiver bloqueado,
-      // o restaurante permanece BLOCKED.
+      /* =============================================
+         12.2. RESTAURANTE
+
+         Remove SOMENTE o bloqueio financeiro.
+
+         Se existir bloqueio MASTER:
+           status = BLOCKED
+
+         Caso contrário:
+           status = ACTIVE
+      ============================================= */
+
       const restaurantUpdate =
         await client.query(
           `
           UPDATE restaurants
+
           SET
             billing_blocked_at = NULL,
 
@@ -341,11 +503,12 @@ export async function enforceAsaasSubscriptionAccess(
         (restaurantUpdate.rowCount ?? 0) > 0;
     }
 
-    /* ===============================================
-       8. CONFIRMAR TRANSAÇÃO
-    =============================================== */
+    /* =================================================
+       13. CONFIRMAR TRANSAÇÃO
+    ================================================= */
 
     await client.query("COMMIT");
+    transactionOpen = false;
 
     return buildResult(freshEvaluation, {
       applied: true,
@@ -357,9 +520,70 @@ export async function enforceAsaasSubscriptionAccess(
           : "O banco já estava no estado esperado",
     });
   } catch (error) {
-    await client.query("ROLLBACK");
+    /* =================================================
+       14. DESFAZER TRANSAÇÃO EM CASO DE FALHA
+    ================================================= */
+
+    if (transactionOpen) {
+      try {
+        await client.query("ROLLBACK");
+        transactionOpen = false;
+      } catch (rollbackError) {
+        destroyConnection = true;
+
+        console.error(
+          "[ASAAS ACCESS] Falha no rollback:",
+          rollbackError,
+        );
+      }
+    }
+
     throw error;
   } finally {
-    client.release();
+    /* =================================================
+       15. LIBERAR ADVISORY LOCK
+
+       Advisory locks de sessão NÃO são liberados
+       automaticamente no COMMIT ou ROLLBACK.
+
+       Por isso é essencial liberá-los antes
+       de devolver a conexão ao pool.
+
+       Se houver falha, a conexão é descartada.
+    ================================================= */
+
+    if (
+      advisoryLockAcquired &&
+      !destroyConnection
+    ) {
+      try {
+        const unlock =
+          await client.query<{ released: boolean }>(
+            `
+            SELECT pg_advisory_unlock(
+              $1::integer,
+              hashtext($2::text)
+            ) AS released
+            `,
+            [
+              ACCESS_LOCK_NAMESPACE,
+              asaasSubscriptionId,
+            ],
+          );
+
+        if (!unlock.rows[0]?.released) {
+          destroyConnection = true;
+        }
+      } catch (unlockError) {
+        destroyConnection = true;
+
+        console.error(
+          "[ASAAS ACCESS] Falha ao liberar advisory lock:",
+          unlockError,
+        );
+      }
+    }
+
+    client.release(destroyConnection);
   }
 }
