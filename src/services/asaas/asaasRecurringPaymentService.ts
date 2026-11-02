@@ -1,0 +1,444 @@
+
+import { pool } from "../../database/database.js";
+
+type AsaasPayment = {
+  id: string;
+  subscription?: string | null;
+  checkoutSession?: string | null;
+  customer: string;
+  status: string;
+  value: number;
+  dueDate: string;
+  paymentDate?: string | null;
+  clientPaymentDate?: string | null;
+  confirmedDate?: string | null;
+  invoiceUrl?: string | null;
+};
+
+type AsaasSubscription = {
+  id: string;
+  customer: string;
+  cycle: string;
+  value: number;
+  status: string;
+};
+
+type LocalStatus =
+  | "PAID"
+  | "PENDING"
+  | "OVERDUE"
+  | "CANCELED";
+
+type LinkedSubscription = {
+  id: string;
+  owner_user_id: string;
+  restaurant_id: string;
+  monthly_price: number;
+  asaas_checkout_id: string;
+};
+
+export type RecurringSyncResult = {
+  handled: boolean;
+  processed: boolean;
+  duplicate?: boolean;
+  reason?: string;
+  paymentId?: string;
+  status?: LocalStatus;
+};
+
+const sandboxBaseUrl = "https://api-sandbox.asaas.com/v3";
+
+/* =====================================================
+   FUNÇÕES AUXILIARES
+===================================================== */
+
+function moneyEquals(a: number, b: number): boolean {
+  return (
+    Number.isFinite(a) &&
+    Number.isFinite(b) &&
+    Math.round(a * 100) === Math.round(b * 100)
+  );
+}
+
+function validDate(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(value)
+  );
+}
+
+function paymentStatus(
+  gatewayStatus: string,
+): LocalStatus | null {
+  switch (gatewayStatus) {
+    case "CONFIRMED":
+    case "RECEIVED":
+    case "RECEIVED_IN_CASH":
+      return "PAID";
+
+    case "PENDING":
+      return "PENDING";
+
+    case "OVERDUE":
+      return "OVERDUE";
+
+    case "DELETED":
+    case "REFUNDED":
+      return "CANCELED";
+
+    default:
+      // Outros estados financeiros precisam
+      // de tratamento específico.
+      return null;
+  }
+}
+
+/* =====================================================
+   CONSULTAR API ASAAS SANDBOX
+===================================================== */
+
+async function asaasGet<T>(path: string): Promise<T> {
+  if (process.env.ASAAS_ENV !== "sandbox") {
+    throw new Error(
+      "Sincronização recorrente disponível somente no Sandbox",
+    );
+  }
+
+  const apiKey = process.env.ASAAS_API_KEY;
+
+  if (!apiKey) {
+    throw new Error(
+      "ASAAS_API_KEY não configurada",
+    );
+  }
+
+  const response = await fetch(
+    `${sandboxBaseUrl}${path}`,
+    {
+      method: "GET",
+      headers: {
+        access_token: apiKey,
+        Accept: "application/json",
+        "User-Agent": "Serviu API",
+      },
+      signal: AbortSignal.timeout(15000),
+    },
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      `Consulta Asaas falhou: HTTP ${response.status}`,
+    );
+  }
+
+  return (await response.json()) as T;
+}
+
+/* =====================================================
+   SINCRONIZAR COBRANÇA RECORRENTE
+===================================================== */
+
+export async function syncAsaasRecurringPayment(
+  paymentId: string,
+  eventId?: string,
+): Promise<RecurringSyncResult> {
+  if (!/^pay_[A-Za-z0-9]+$/.test(paymentId)) {
+    throw new Error("ID de cobrança Asaas inválido");
+  }
+
+  /* =====================================================
+     CONSULTAR PAGAMENTO NO ASAAS
+  ===================================================== */
+
+  const payment = await asaasGet<AsaasPayment>(
+    `/payments/${encodeURIComponent(paymentId)}`,
+  );
+
+  if (payment.id !== paymentId) {
+    throw new Error("ID da cobrança divergente");
+  }
+
+  if (!payment.subscription || !payment.customer) {
+    return {
+      handled: false,
+      processed: false,
+      reason: "Cobrança sem assinatura recorrente",
+    };
+  }
+
+  /* =====================================================
+     CONSULTAR ASSINATURA NO ASAAS
+  ===================================================== */
+
+  const subscription = await asaasGet<AsaasSubscription>(
+    `/subscriptions/${encodeURIComponent(
+      payment.subscription,
+    )}`,
+  );
+
+  if (
+    subscription.id !== payment.subscription ||
+    subscription.customer !== payment.customer ||
+    subscription.cycle !== "MONTHLY" ||
+    !moneyEquals(subscription.value, payment.value) ||
+    !validDate(payment.dueDate)
+  ) {
+    throw new Error(
+      "Pagamento e assinatura Asaas incompatíveis",
+    );
+  }
+
+  /* =====================================================
+     IDENTIFICAR STATUS LOCAL
+  ===================================================== */
+
+  const localStatus = paymentStatus(payment.status);
+
+  if (!localStatus) {
+    return {
+      handled: true,
+      processed: false,
+      reason: `Status ${payment.status} requer análise específica`,
+    };
+  }
+
+  const paidAt =
+    localStatus === "PAID"
+      ? (
+          payment.paymentDate ??
+          payment.clientPaymentDate ??
+          payment.confirmedDate ??
+          null
+        )
+      : null;
+
+  const gatewaySnapshot = {
+    id: payment.id,
+    subscription: payment.subscription,
+    checkoutSession: payment.checkoutSession ?? null,
+    customer: payment.customer,
+    status: payment.status,
+    value: payment.value,
+    dueDate: payment.dueDate,
+    paymentDate: payment.paymentDate ?? null,
+    confirmedDate: payment.confirmedDate ?? null,
+  };
+
+  /* =====================================================
+     INICIAR TRANSAÇÃO POSTGRESQL
+  ===================================================== */
+
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    /* =====================================================
+       PROTEGER CONTRA EVENTOS DUPLICADOS
+    ===================================================== */
+
+    if (eventId) {
+      const storedEvent = await client.query<{
+        processed_at: Date | null;
+      }>(
+        `
+        SELECT processed_at
+        FROM asaas_webhook_events
+        WHERE event_id = $1
+        FOR UPDATE
+        `,
+        [eventId],
+      );
+
+      if (!storedEvent.rows[0]) {
+        throw new Error(
+          "Evento não registrado na caixa de entrada",
+        );
+      }
+
+      if (storedEvent.rows[0].processed_at) {
+        await client.query("COMMIT");
+
+        return {
+          handled: true,
+          processed: true,
+          duplicate: true,
+        };
+      }
+    }
+
+    /* =====================================================
+       LOCALIZAR ASSINATURA LOCAL
+    ===================================================== */
+
+    const linked = await client.query<LinkedSubscription>(
+      `
+      SELECT
+        s.id,
+        s.owner_user_id,
+        s.restaurant_id,
+        s.monthly_price::float AS monthly_price,
+        c.asaas_checkout_id
+
+      FROM subscriptions s
+
+      JOIN asaas_checkout_sessions c
+        ON c.subscription_id = s.id
+       AND c.asaas_subscription_id =
+           s.asaas_subscription_id
+       AND c.owner_user_id = s.owner_user_id
+       AND c.restaurant_id = s.restaurant_id
+
+      WHERE s.asaas_subscription_id = $1
+        AND c.asaas_customer_id = $2
+        AND c.status = 'PAID'
+
+      FOR UPDATE OF s
+      `,
+      [
+        subscription.id,
+        payment.customer,
+      ],
+    );
+
+    const local = linked.rows[0];
+
+    if (!local) {
+      await client.query("COMMIT");
+
+      return {
+        handled: true,
+        processed: false,
+        reason:
+          "Assinatura ainda não vinculada ao checkout local",
+      };
+    }
+
+    /* =====================================================
+       VALIDAR VALOR E CHECKOUT
+    ===================================================== */
+
+    if (
+      !moneyEquals(local.monthly_price, payment.value) ||
+      (
+        payment.checkoutSession &&
+        payment.checkoutSession !== local.asaas_checkout_id
+      )
+    ) {
+      throw new Error(
+        "Cobrança não corresponde à assinatura local",
+      );
+    }
+
+    /* =====================================================
+       CRIAR OU ATUALIZAR COBRANÇA LOCAL
+    ===================================================== */
+
+    const result = await client.query<{ id: string }>(
+      `
+      INSERT INTO payments (
+        owner_user_id,
+        restaurant_id,
+        subscription_id,
+        amount,
+        due_date,
+        status,
+        paid_at,
+        gateway_provider,
+        gateway_payment_id,
+        gateway_status,
+        gateway_response,
+        gateway_invoice_url,
+        gateway_created_at,
+        gateway_updated_at
+      )
+      VALUES (
+        $1,
+        $2,
+        $3,
+        $4,
+        $5::date,
+        $6,
+        $7::timestamptz,
+        'ASAAS',
+        $8,
+        $9,
+        $10::jsonb,
+        $11,
+        NOW(),
+        NOW()
+      )
+
+      ON CONFLICT (gateway_payment_id)
+        WHERE gateway_payment_id IS NOT NULL
+
+      DO UPDATE SET
+        status = EXCLUDED.status,
+        amount = EXCLUDED.amount,
+        due_date = EXCLUDED.due_date,
+        paid_at = EXCLUDED.paid_at,
+        gateway_status = EXCLUDED.gateway_status,
+        gateway_response = EXCLUDED.gateway_response,
+        gateway_invoice_url = EXCLUDED.gateway_invoice_url,
+        gateway_updated_at = NOW(),
+        updated_at = NOW()
+
+      WHERE payments.subscription_id =
+        EXCLUDED.subscription_id
+
+      RETURNING id
+      `,
+      [
+        local.owner_user_id,
+        local.restaurant_id,
+        local.id,
+        payment.value,
+        payment.dueDate,
+        localStatus,
+        paidAt,
+        payment.id,
+        payment.status,
+        JSON.stringify(gatewaySnapshot),
+        payment.invoiceUrl ?? null,
+      ],
+    );
+
+    const localPayment = result.rows[0];
+
+    if (!localPayment) {
+      throw new Error(
+        "Cobrança já vinculada a outra assinatura",
+      );
+    }
+
+    /* =====================================================
+       MARCAR WEBHOOK COMO PROCESSADO
+    ===================================================== */
+
+    if (eventId) {
+      await client.query(
+        `
+        UPDATE asaas_webhook_events
+        SET processed_at = NOW()
+        WHERE event_id = $1
+          AND processed_at IS NULL
+        `,
+        [eventId],
+      );
+    }
+
+    await client.query("COMMIT");
+
+    return {
+      handled: true,
+      processed: true,
+      paymentId: localPayment.id,
+      status: localStatus,
+    };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}

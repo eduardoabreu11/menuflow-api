@@ -1,3 +1,4 @@
+
 import bcrypt from "bcrypt";
 
 import {
@@ -27,12 +28,10 @@ import {
 } from "../repositories/accountVerificationRepository.js";
 
 import { sendEmailService } from "./emailService.js";
-
 import { AppError } from "../utils/AppError.js";
 
 const CODE_EXPIRATION_MINUTES = 10;
 const CODE_RESEND_SECONDS = 60;
-
 const CODE_RATE_LIMIT_MINUTES = 15;
 const CODE_RATE_LIMIT_MAX = 5;
 
@@ -51,12 +50,10 @@ function getVerificationSecret() {
 }
 
 function generateVerificationCode() {
-  return String(
-    randomInt(100000, 1000000),
-  );
+  return String(randomInt(100000, 1000000));
 }
 
-function hashVerificationCode(code: string) {
+export function hashVerificationCode(code: string) {
   return createHmac(
     "sha256",
     getVerificationSecret(),
@@ -112,7 +109,11 @@ function getSecondsSince(
   );
 }
 
-async function sendVerificationCode({
+/* =========================================================
+   GERAR E ENVIAR CÓDIGO DE VERIFICAÇÃO
+   ========================================================= */
+
+export async function sendVerificationCode({
   userId,
   email,
   purpose,
@@ -188,8 +189,7 @@ async function sendVerificationCode({
       targetEmail: normalizedEmail,
       purpose,
       codeHash,
-      expiresAt:
-        getCodeExpirationDate(),
+      expiresAt: getCodeExpirationDate(),
     });
 
   try {
@@ -255,7 +255,11 @@ async function sendVerificationCode({
   }
 }
 
-async function validateVerificationCode({
+/* =========================================================
+   VALIDAR CÓDIGO DE VERIFICAÇÃO
+   ========================================================= */
+
+export async function validateVerificationCode({
   userId,
   email,
   purpose,
@@ -315,7 +319,6 @@ async function validateVerificationCode({
     verification.id,
   );
 }
-
 
 /* =========================================================
    ALTERAÇÃO DE SENHA - USUÁRIO LOGADO
@@ -412,7 +415,6 @@ export async function changeOwnPassword(
   };
 }
 
-
 /* =========================================================
    VERIFICAÇÃO DO E-MAIL ATUAL
    ========================================================= */
@@ -496,7 +498,6 @@ export async function confirmOwnEmailVerification(
     user: updatedUser,
   };
 }
-
 
 /* =========================================================
    ALTERAÇÃO DO E-MAIL
@@ -684,7 +685,6 @@ export async function confirmOwnEmailChange(
   };
 }
 
-
 /* =========================================================
    ESQUECI MINHA SENHA
    ========================================================= */
@@ -710,7 +710,15 @@ export async function requestPasswordReset(
       normalizedEmail,
     );
 
-  if (!user) {
+  // Cadastro público não confirmado
+  // não pode usar recuperação de senha.
+  if (
+    !user ||
+    (
+      user.registration_source === "PUBLIC" &&
+      !user.email_verified
+    )
+  ) {
     return genericResponse;
   }
 
@@ -733,9 +741,6 @@ export async function requestPasswordReset(
     /*
       Não entregamos informações sobre
       existência da conta nesta rota.
-
-      Erros operacionais ficam registrados
-      no servidor.
     */
     console.error(
       "Erro ao solicitar recuperação de senha:",
@@ -763,7 +768,15 @@ export async function resetPassword(
       normalizedEmail,
     );
 
-  if (!user) {
+  // Impede que recuperação de senha
+  // confirme um cadastro público pendente.
+  if (
+    !user ||
+    (
+      user.registration_source === "PUBLIC" &&
+      !user.email_verified
+    )
+  ) {
     throw new AppError(
       "Código inválido ou expirado",
       400,

@@ -1,7 +1,32 @@
-import { asaasConfig, ensureAsaasConfigured } from "../../config/asaas.js";
+
+import {
+  asaasConfig,
+  ensureAsaasConfigured,
+} from "../../config/asaas.js";
+
 import { AppError } from "../../utils/AppError.js";
 
-type AsaasRequestMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+/* =========================================================
+   ERRO DE REQUISIÇÃO REJEITADA PELO ASAAS
+   ========================================================= */
+
+export class AsaasRejectedRequestError extends AppError {
+  constructor(message: string) {
+    super(message, 400);
+    this.name = "AsaasRejectedRequestError";
+  }
+}
+
+/* =========================================================
+   TIPOS
+   ========================================================= */
+
+type AsaasRequestMethod =
+  | "GET"
+  | "POST"
+  | "PUT"
+  | "PATCH"
+  | "DELETE";
 
 type AsaasRequestOptions = {
   method?: AsaasRequestMethod | undefined;
@@ -16,9 +41,17 @@ type AsaasErrorResponse = {
   }>;
 };
 
+/* =========================================================
+   NORMALIZAR CAMINHO DA API
+   ========================================================= */
+
 function normalizePath(path: string) {
   return path.startsWith("/") ? path : `/${path}`;
 }
+
+/* =========================================================
+   OBTER MENSAGEM DE ERRO DO ASAAS
+   ========================================================= */
 
 function getAsaasErrorMessage(data: unknown) {
   if (
@@ -27,7 +60,8 @@ function getAsaasErrorMessage(data: unknown) {
     "errors" in data &&
     Array.isArray((data as AsaasErrorResponse).errors)
   ) {
-    const errors = (data as AsaasErrorResponse).errors ?? [];
+    const errors =
+      (data as AsaasErrorResponse).errors ?? [];
 
     const descriptions = errors
       .map((error) => error.description)
@@ -40,6 +74,10 @@ function getAsaasErrorMessage(data: unknown) {
 
   return "Erro ao comunicar com o Asaas";
 }
+
+/* =========================================================
+   CLIENTE HTTP DO ASAAS
+   ========================================================= */
 
 export async function asaasRequest<T>(
   path: string,
@@ -65,14 +103,28 @@ export async function asaasRequest<T>(
 
   let response: Response;
 
+  /* =========================================================
+     EXECUTAR REQUISIÇÃO
+     ========================================================= */
+
   try {
     response = await fetch(
       `${config.baseUrl}${normalizePath(path)}`,
       requestConfig,
     );
   } catch {
-    throw new AppError("Não foi possível conectar ao Asaas", 502);
+    // A conexão pode ter falhado após o Asaas
+    // receber a requisição. Não presumimos que
+    // uma cobrança não foi criada.
+    throw new AppError(
+      "Não foi possível conectar ao Asaas",
+      502,
+    );
   }
+
+  /* =========================================================
+     INTERPRETAR RESPOSTA
+     ========================================================= */
 
   const responseText = await response.text();
 
@@ -86,14 +138,37 @@ export async function asaasRequest<T>(
     }
   }
 
-  if (!response.ok) {
-    const message = getAsaasErrorMessage(responseData);
+  /* =========================================================
+     TRATAR ERROS
+     ========================================================= */
 
-    throw new AppError(message, response.status >= 500 ? 502 : 400);
+  if (!response.ok) {
+    const message =
+      getAsaasErrorMessage(responseData);
+
+    // Rejeição explícita pelo Asaas.
+    // O serviço de checkout pode registrar
+    // essa tentativa como FAILED.
+    if (
+      response.status >= 400 &&
+      response.status < 500
+    ) {
+      throw new AsaasRejectedRequestError(
+        message,
+      );
+    }
+
+    // Erros 5xx têm resultado potencialmente
+    // incerto, especialmente em requisições POST.
+    throw new AppError(message, 502);
   }
 
   return responseData as T;
 }
+
+/* =========================================================
+   INFORMAÇÕES DO AMBIENTE ASAAS
+   ========================================================= */
 
 export function getAsaasEnvironmentInfo() {
   return {

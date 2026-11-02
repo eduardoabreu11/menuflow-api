@@ -265,6 +265,132 @@ export async function updateUserById(
   return result.rows[0];
 }
 
+type CreatePendingPublicUserData = {
+  name: string;
+  email: string;
+  whatsapp: string;
+  password: string; // Senha já criptografada pelo service
+};
+
+export async function createPendingPublicUser(
+  data: CreatePendingPublicUserData,
+) {
+  const result = await pool.query(
+    `
+    INSERT INTO users (
+      name,
+      email,
+      whatsapp,
+      password,
+      role,
+      is_active,
+      email_verified,
+      registration_source,
+      registration_expires_at
+    )
+    VALUES (
+      $1,
+      LOWER(TRIM($2)),
+      $3,
+      $4,
+      'RESTAURANT_OWNER',
+      false,
+      false,
+      'PUBLIC',
+      NOW() + INTERVAL '24 hours'
+    )
+    RETURNING
+      id,
+      name,
+      email,
+      whatsapp,
+      role,
+      is_active,
+      email_verified,
+      registration_expires_at
+    `,
+    [
+      data.name.trim(),
+      data.email,
+      data.whatsapp.trim(),
+      data.password,
+    ],
+  );
+
+  return result.rows[0];
+}
+
+export async function activateVerifiedPublicUser(
+  userId: string,
+) {
+  const result = await pool.query(
+    `
+    UPDATE users
+    SET
+      email_verified = true,
+      email_verified_at = NOW(),
+      is_active = true,
+      registration_expires_at = NULL,
+      updated_at = NOW()
+    WHERE id = $1
+      AND registration_source = 'PUBLIC'
+      AND email_verified = false
+      AND is_active = false
+      AND registration_expires_at > NOW()
+    RETURNING
+      id,
+      name,
+      email,
+      whatsapp,
+      role,
+      is_active,
+      email_verified
+    `,
+    [userId],
+  );
+
+  return result.rows[0];
+}
+
+export async function deleteExpiredPublicRegistrations() {
+  const result = await pool.query(
+    `
+    DELETE FROM users AS u
+    WHERE u.registration_source = 'PUBLIC'
+      AND u.email_verified = false
+      AND u.is_active = false
+      AND u.registration_expires_at < NOW()
+
+      AND NOT EXISTS (
+        SELECT 1
+        FROM restaurants r
+        WHERE r.owner_user_id = u.id
+      )
+
+      AND NOT EXISTS (
+        SELECT 1
+        FROM subscriptions s
+        WHERE s.owner_user_id = u.id
+      )
+
+      AND NOT EXISTS (
+        SELECT 1
+        FROM payments p
+        WHERE p.owner_user_id = u.id
+      )
+
+      AND NOT EXISTS (
+        SELECT 1
+        FROM payment_reminders pr
+        WHERE pr.owner_user_id = u.id
+      )
+
+    RETURNING u.id
+    `,
+  );
+
+  return result.rowCount ?? 0;
+}
 
 /* =========================================================
    ALTERAR E-MAIL APÓS CONFIRMAÇÃO DO CÓDIGO

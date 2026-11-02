@@ -1,4 +1,3 @@
-// src/app.ts
 
 import "dotenv/config";
 
@@ -15,6 +14,8 @@ import { notFoundHandler } from "./middlewares/notFoundHandler.js";
 
 const app = express();
 
+// Configure conforme a quantidade de proxies confiáveis
+// na frente da API em produção.
 app.set("trust proxy", 1);
 
 const allowedOrigins = [
@@ -38,7 +39,9 @@ app.use(
         return callback(null, true);
       }
 
-      return callback(new Error("Origem não permitida pelo CORS"));
+      return callback(
+        new Error("Origem não permitida pelo CORS"),
+      );
     },
     credentials: true,
   }),
@@ -54,13 +57,14 @@ const loginLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: {
-    message: "Muitas tentativas de login. Tente novamente em alguns minutos.",
+    message:
+      "Muitas tentativas de login. Tente novamente em alguns minutos.",
   },
 });
 
 app.use("/login", loginLimiter);
 
-app.get("/", (req, res) => {
+app.get("/", (_req, res) => {
   return res.json({
     name: "MenuFlow API",
     status: "online",

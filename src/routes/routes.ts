@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { adminManualChargesRouter } from "./adminManualChargesRoutes.js";
 
 import { authMiddleware } from "../config/jwt.js";
 import { requireRole } from "../middlewares/requireRole.js";
@@ -59,24 +60,44 @@ import {
   updateRestaurantBodySchema,
 } from "../validations/restaurantValidation.js";
 
+
 import {
-  createSubscriptionBodySchema,
+  registerPublic,
+  resendPublicCode,
+  verifyPublicEmail,
+} from "../controllers/publicRegistrationController.js";
+
+import {
+  createAsaasCheckoutController,
+} from "../controllers/asaasCheckoutController.js";
+
+import {
+  createAsaasCheckoutBodySchema,
+} from "../validations/asaasCheckoutValidation.js";
+
+import {
+  publicRegisterBodySchema,
+  publicVerifyEmailBodySchema,
+  publicResendCodeBodySchema,
+} from "../validations/publicRegistrationValidation.js";
+
+import {
+  publicRegisterLimiter,
+  publicVerifyEmailLimiter,
+  publicResendCodeLimiter,
+} from "../middlewares/publicRegistrationRateLimit.js";
+
+import {
   subscriptionIdParamsSchema,
   subscriptionOwnerUserIdParamsSchema,
   subscriptionRestaurantIdParamsSchema,
-  updateSubscriptionBodySchema,
 } from "../validations/subscriptionValidation.js";
 
 import {
-  createPaymentBodySchema,
-  markPaymentAsPaidBodySchema,
   paymentIdParamsSchema,
   paymentOwnerUserIdParamsSchema,
   paymentRestaurantIdParamsSchema,
   paymentSubscriptionIdParamsSchema,
-  updatePaymentBodySchema,
-  generateMonthlyPaymentsBodySchema,
-  createAsaasChargeBodySchema,
 } from "../validations/paymentValidation.js";
 
 import {
@@ -128,28 +149,18 @@ import {
 } from "../controllers/planController.js";
 
 import {
-  cancelSubscriptionController,
-  createSubscriptionController,
   getSubscriptionByIdController,
   getSubscriptionByOwnerUserIdController,
   getSubscriptionByRestaurantIdController,
   listSubscriptionsController,
-  updateSubscriptionController,
 } from "../controllers/subscriptionController.js";
 
 import {
-  cancelPaymentController,
-  createPaymentController,
-  deletePaymentController,
   getPaymentByIdController,
   getPaymentsByOwnerUserIdController,
   getPaymentsByRestaurantIdController,
   getPaymentsBySubscriptionIdController,
   listPaymentsController,
-  markPaymentAsPaidController,
-  updatePaymentController,
-  generateMonthlyPaymentsController,
-  createAsaasChargeForPaymentController,
 } from "../controllers/paymentController.js";
 
 import { CategoryController } from "../controllers/categoryController.js";
@@ -157,7 +168,6 @@ import { ProductController } from "../controllers/productController.js";
 import { BannerController } from "../controllers/bannerController.js";
 import { DashboardController } from "../controllers/dashboardController.js";
 import { PublicMenuController } from "../controllers/publicMenuController.js";
-import { listPaymentRemindersController } from "../controllers/paymentReminderController.js";
 
 const router = Router();
 
@@ -226,6 +236,39 @@ router.post(
    AUTH
 ========================= */
 
+
+/* =========================
+   CADASTRO PÚBLICO - SERVIU
+========================= */
+
+router.post(
+  "/auth/register",
+  publicRegisterLimiter,
+  validateRequest({
+    body: publicRegisterBodySchema,
+  }),
+  asyncHandler(registerPublic),
+);
+
+router.post(
+  "/auth/verify-email",
+  publicVerifyEmailLimiter,
+  validateRequest({
+    body: publicVerifyEmailBodySchema,
+  }),
+  asyncHandler(verifyPublicEmail),
+);
+
+router.post(
+  "/auth/resend-code",
+  publicResendCodeLimiter,
+  validateRequest({
+    body: publicResendCodeBodySchema,
+  }),
+  asyncHandler(resendPublicCode),
+);
+
+
 router.post(
   "/login",
   validateRequest({
@@ -250,7 +293,38 @@ router.get(
    ASAAS WEBHOOK
 ========================= */
 
+
+
 router.post("/webhooks/asaas", asyncHandler(handleAsaasWebhook));
+
+/* =========================
+   COBRANÇAS MANUAIS - MASTER
+========================= */
+
+router.use(
+  "/admin/manual-charges",
+  authMiddleware,
+  requireRole("MASTER"),
+  adminManualChargesRouter,
+);
+
+
+
+
+/* =========================
+   ASAAS CHECKOUT - RESTAURANT OWNER
+========================= */
+
+router.post(
+  "/billing/checkout",
+  authMiddleware,
+  requireRole("RESTAURANT_OWNER"),
+  validateRequest({
+    body: createAsaasCheckoutBodySchema,
+  }),
+  asyncHandler(createAsaasCheckoutController),
+);
+
 
 /* =========================
    USERS - MASTER
@@ -552,7 +626,7 @@ router.delete(
 );
 
 /* =========================
-   SUBSCRIPTIONS - MASTER
+   SUBSCRIPTIONS - MASTER (CONSULTA SOMENTE)
 ========================= */
 
 router.get(
@@ -592,39 +666,8 @@ router.get(
   getSubscriptionByIdController,
 );
 
-router.post(
-  "/subscriptions",
-  authMiddleware,
-  requireRole("MASTER"),
-  validateRequest({
-    body: createSubscriptionBodySchema,
-  }),
-  createSubscriptionController,
-);
-
-router.patch(
-  "/subscriptions/:id",
-  authMiddleware,
-  requireRole("MASTER"),
-  validateRequest({
-    params: subscriptionIdParamsSchema,
-    body: updateSubscriptionBodySchema,
-  }),
-  updateSubscriptionController,
-);
-
-router.patch(
-  "/subscriptions/:id/cancel",
-  authMiddleware,
-  requireRole("MASTER"),
-  validateRequest({
-    params: subscriptionIdParamsSchema,
-  }),
-  cancelSubscriptionController,
-);
-
 /* =========================
-   PAYMENTS - MASTER
+   PAYMENTS - MASTER (HISTORICO SOMENTE)
 ========================= */
 
 router.get(
@@ -672,79 +715,6 @@ router.get(
     params: paymentIdParamsSchema,
   }),
   getPaymentByIdController,
-);
-
-router.post(
-  "/payments",
-  authMiddleware,
-  requireRole("MASTER"),
-  validateRequest({
-    body: createPaymentBodySchema,
-  }),
-  createPaymentController,
-);
-
-router.patch(
-  "/payments/:id",
-  authMiddleware,
-  requireRole("MASTER"),
-  validateRequest({
-    params: paymentIdParamsSchema,
-    body: updatePaymentBodySchema,
-  }),
-  updatePaymentController,
-);
-
-router.post(
-  "/payments/generate-monthly",
-  authMiddleware,
-  requireRole("MASTER"),
-  validateRequest({
-    body: generateMonthlyPaymentsBodySchema,
-  }),
-  generateMonthlyPaymentsController,
-);
-
-router.patch(
-  "/payments/:id/pay",
-  authMiddleware,
-  requireRole("MASTER"),
-  validateRequest({
-    params: paymentIdParamsSchema,
-    body: markPaymentAsPaidBodySchema,
-  }),
-  markPaymentAsPaidController,
-);
-
-router.patch(
-  "/payments/:id/cancel",
-  authMiddleware,
-  requireRole("MASTER"),
-  validateRequest({
-    params: paymentIdParamsSchema,
-  }),
-  cancelPaymentController,
-);
-
-router.delete(
-  "/payments/:id",
-  authMiddleware,
-  requireRole("MASTER"),
-  validateRequest({
-    params: paymentIdParamsSchema,
-  }),
-  deletePaymentController,
-);
-
-router.post(
-  "/payments/:id/asaas-charge",
-  authMiddleware,
-  requireRole("MASTER"),
-  validateRequest({
-    params: paymentIdParamsSchema,
-    body: createAsaasChargeBodySchema,
-  }),
-  createAsaasChargeForPaymentController,
 );
 
 /* =========================
@@ -994,13 +964,6 @@ router.get(
     query: restaurantIdQuerySchema,
   }),
   asyncHandler((req, res) => dashboardController.getRecentProducts(req, res)),
-);
-
-router.get(
-  "/payment-reminders",
-  authMiddleware,
-  requireRole("MASTER"),
-  listPaymentRemindersController,
 );
 
 export default router;

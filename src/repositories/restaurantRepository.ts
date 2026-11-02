@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import { pool } from "../database/database.js";
 
 export type CreateRestaurantData = {
@@ -152,10 +153,7 @@ export async function createRestaurant(data: CreateRestaurantData) {
   return result.rows[0];
 }
 
-export async function updateRestaurant(
-  id: string,
-  data: UpdateRestaurantData,
-) {
+export async function updateRestaurant(id: string, data: UpdateRestaurantData) {
   const result = await pool.query(
     `
     UPDATE restaurants
@@ -249,8 +247,10 @@ export async function blockRestaurant(id: string) {
   const result = await pool.query(
     `
     UPDATE restaurants
-    SET status = 'BLOCKED',
-        updated_at = NOW()
+    SET
+      status = 'BLOCKED',
+      billing_blocked_at = NULL,
+      updated_at = NOW()
     WHERE id = $1
     RETURNING *
     `,
@@ -259,13 +259,14 @@ export async function blockRestaurant(id: string) {
 
   return result.rows[0];
 }
-
 export async function activateRestaurant(id: string) {
   const result = await pool.query(
     `
     UPDATE restaurants
-    SET status = 'ACTIVE',
-        updated_at = NOW()
+    SET
+      status = 'ACTIVE',
+      billing_blocked_at = NULL,
+      updated_at = NOW()
     WHERE id = $1
     RETURNING *
     `,
@@ -326,10 +327,57 @@ export async function activateRestaurantsByOwnerUserId(ownerUserId: string) {
         updated_at = NOW()
     WHERE owner_user_id = $1
       AND status = 'BLOCKED'
+      AND billing_blocked_at IS NULL
     RETURNING *
     `,
     [ownerUserId],
   );
 
   return result.rows;
+}
+
+/** Block only the restaurant affected by recurring billing, not all of an owner's restaurants. */
+export async function blockRestaurantForRecurringBilling(
+  id: string,
+  client?: PoolClient,
+) {
+  const db = client ?? pool;
+  const result = await db.query(
+    `
+    UPDATE restaurants
+    SET status = 'BLOCKED',
+        billing_blocked_at = NOW(),
+        updated_at = NOW()
+    WHERE id = $1
+      AND status = 'ACTIVE'
+      AND billing_blocked_at IS NULL
+    RETURNING *
+    `,
+    [id],
+  );
+
+  return result.rows[0] ?? null;
+}
+
+/** Only restore restaurants blocked specifically by recurring billing. */
+export async function restoreRestaurantAfterRecurringBilling(
+  id: string,
+  client?: PoolClient,
+) {
+  const db = client ?? pool;
+  const result = await db.query(
+    `
+    UPDATE restaurants
+    SET status = 'ACTIVE',
+        billing_blocked_at = NULL,
+        updated_at = NOW()
+    WHERE id = $1
+      AND status = 'BLOCKED'
+      AND billing_blocked_at IS NOT NULL
+    RETURNING *
+    `,
+    [id],
+  );
+
+  return result.rows[0] ?? null;
 }
