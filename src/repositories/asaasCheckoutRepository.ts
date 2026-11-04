@@ -2,6 +2,10 @@
 import { pool } from "../database/database.js";
 import { AppError } from "../utils/AppError.js";
 
+/* =====================================================
+   TIPOS
+===================================================== */
+
 export type CheckoutSessionStatus =
   | "CREATING"
   | "PENDING"
@@ -47,10 +51,23 @@ const checkoutColumns = `
   updated_at
 `;
 
-/* =========================================================
-   RESERVAR CHECKOUT
-   Evita solicitações simultâneas para o mesmo restaurante.
-   ========================================================= */
+/* =====================================================
+   RESERVAR CHECKOUT ASAAS
+
+   REGRAS:
+
+   - Um proprietário possui uma assinatura.
+   - O checkout usa um restaurante como
+     referência técnica inicial.
+   - Não cria checkout para outro usuário.
+   - Não cria checkout quando já existe
+     assinatura não cancelada.
+   - Não permite dois checkouts ativos
+     simultâneos para o mesmo proprietário.
+   - Pode reutilizar um checkout existente
+     do mesmo restaurante e plano.
+   - Mantém transação PostgreSQL.
+===================================================== */
 
 export async function reserveAsaasCheckoutSession(
   data: ReserveCheckoutData,
@@ -60,26 +77,50 @@ export async function reserveAsaasCheckoutSession(
   try {
     await client.query("BEGIN");
 
-    // Serializa a criação de checkouts desse restaurante.
-    await client.query(
+    /* =================================================
+       1. SERIALIZAR POR PROPRIETÁRIO
+
+       Todos os checkouts do mesmo proprietário
+       aguardam o bloqueio desta linha.
+
+       Esta mesma linha também é utilizada
+       no cadastro de restaurantes.
+    ================================================= */
+
+    const ownerResult = await client.query(
       `
-      SELECT pg_advisory_xact_lock(
-        hashtext($1::text),
-        hashtext($2::text)
-      )
+      SELECT id
+      FROM users
+      WHERE id = $1
+      FOR UPDATE
       `,
-      [data.ownerUserId, data.restaurantId],
+      [data.ownerUserId],
     );
 
-    // Confirma que o restaurante pertence ao proprietário.
+    if (ownerResult.rowCount === 0) {
+      throw new AppError(
+        "Proprietário não encontrado",
+        404,
+      );
+    }
+
+    /* =================================================
+       2. VALIDAR PROPRIEDADE DO RESTAURANTE
+    ================================================= */
+
     const restaurantResult = await client.query(
       `
       SELECT id
+
       FROM restaurants
+
       WHERE id = $1
         AND owner_user_id = $2
       `,
-      [data.restaurantId, data.ownerUserId],
+      [
+        data.restaurantId,
+        data.ownerUserId,
+      ],
     );
 
     if (restaurantResult.rowCount === 0) {
@@ -89,14 +130,24 @@ export async function reserveAsaasCheckoutSession(
       );
     }
 
-    // Não cria outra assinatura se já existe uma
-    // assinatura não cancelada na estrutura atual.
+    /* =================================================
+       3. IMPEDIR ASSINATURA DUPLICADA
+
+       Considera ACTIVE, PENDING e OVERDUE.
+
+       Assinaturas CANCELED não impedem uma
+       nova contratação.
+    ================================================= */
+
     const subscriptionResult = await client.query(
       `
       SELECT id
+
       FROM subscriptions
+
       WHERE owner_user_id = $1
         AND status <> 'CANCELED'
+
       LIMIT 1
       `,
       [data.ownerUserId],
@@ -109,36 +160,94 @@ export async function reserveAsaasCheckoutSession(
       );
     }
 
+    /* =================================================
+       4. PROCURAR CHECKOUT PENDENTE DO PROPRIETÁRIO
+
+       A busca é pelo proprietário, não apenas
+       pelo restaurante.
+
+       Isso evita checkouts simultâneos para
+       restaurantes diferentes da mesma conta.
+    ================================================= */
+
     const existingResult =
       await client.query<AsaasCheckoutSession>(
         `
         SELECT ${checkoutColumns}
+
         FROM asaas_checkout_sessions
-        WHERE restaurant_id = $1
-          AND status IN ('CREATING', 'PENDING')
-        ORDER BY created_at DESC
+
+        WHERE owner_user_id = $1
+          AND status IN (
+            'CREATING',
+            'PENDING'
+          )
+
+        ORDER BY
+          created_at DESC,
+          id DESC
+
         LIMIT 1
+
         FOR UPDATE
         `,
-        [data.restaurantId],
+        [data.ownerUserId],
       );
 
     const existing = existingResult.rows[0];
 
+    /* =================================================
+       5. TRATAR CHECKOUT EXISTENTE
+    ================================================= */
+
     if (existing) {
+      /* =============================================
+         CHECKOUT AINDA SENDO CRIADO
+      ============================================= */
+
       if (existing.status === "CREATING") {
         throw new AppError(
-          "Um checkout já está sendo preparado para este restaurante",
+          "Já existe um checkout sendo preparado para este proprietário",
           409,
         );
       }
 
+      /* =============================================
+         VERIFICAR EXPIRAÇÃO
+      ============================================= */
+
       const isExpired =
         !existing.expires_at ||
-        new Date(existing.expires_at).getTime() <= Date.now();
+        new Date(existing.expires_at).getTime() <=
+          Date.now();
+
+      /* =============================================
+         CHECKOUT AINDA VÁLIDO
+      ============================================= */
 
       if (!isExpired) {
-        // Mesmo plano: aproveita o checkout anterior.
+        /*
+         * Se o checkout pertence a outro
+         * restaurante do mesmo proprietário,
+         * não iniciar outra assinatura.
+         */
+        if (
+          existing.restaurant_id !==
+          data.restaurantId
+        ) {
+          throw new AppError(
+            "Este proprietário já possui um checkout pendente para outro restaurante",
+            409,
+          );
+        }
+
+        /*
+         * Reutilizar somente se:
+         * - Mesmo restaurante;
+         * - Mesmo plano;
+         * - Mesmo valor;
+         * - ID Asaas existente.
+         */
         if (
           existing.plan_id === data.planId &&
           existing.amount === data.amount &&
@@ -153,19 +262,29 @@ export async function reserveAsaasCheckoutSession(
         }
 
         throw new AppError(
-          "Já existe um checkout pendente para este restaurante",
+          "Já existe um checkout pendente para este proprietário",
           409,
         );
       }
 
-      // Expirou localmente: não pode mais ser reutilizado.
-      // O estado final do gateway será conciliado por webhook.
+      /* =============================================
+         CHECKOUT LOCALMENTE EXPIRADO
+
+         Marca o registro antigo como EXPIRED
+         para impedir sua reutilização local.
+
+         Um eventual evento tardio do Asaas
+         ainda deverá passar pela conciliação.
+      ============================================= */
+
       await client.query(
         `
         UPDATE asaas_checkout_sessions
+
         SET
           status = 'EXPIRED',
           updated_at = NOW()
+
         WHERE id = $1
           AND status = 'PENDING'
         `,
@@ -173,33 +292,44 @@ export async function reserveAsaasCheckoutSession(
       );
     }
 
-    const result = await client.query<AsaasCheckoutSession>(
-      `
-      INSERT INTO asaas_checkout_sessions (
-        owner_user_id,
-        restaurant_id,
-        plan_id,
-        amount,
-        status,
-        expires_at
-      )
-      VALUES (
-        $1,
-        $2,
-        $3,
-        $4,
-        'CREATING',
-        NOW() + INTERVAL '60 minutes'
-      )
-      RETURNING ${checkoutColumns}
-      `,
-      [
-        data.ownerUserId,
-        data.restaurantId,
-        data.planId,
-        data.amount,
-      ],
-    );
+    /* =================================================
+       6. CRIAR RESERVA DO NOVO CHECKOUT
+
+       O registro é associado ao proprietário,
+       usando o restaurante somente como
+       referência inicial do checkout.
+    ================================================= */
+
+    const result =
+      await client.query<AsaasCheckoutSession>(
+        `
+        INSERT INTO asaas_checkout_sessions (
+          owner_user_id,
+          restaurant_id,
+          plan_id,
+          amount,
+          status,
+          expires_at
+        )
+
+        VALUES (
+          $1,
+          $2,
+          $3,
+          $4,
+          'CREATING',
+          NOW() + INTERVAL '60 minutes'
+        )
+
+        RETURNING ${checkoutColumns}
+        `,
+        [
+          data.ownerUserId,
+          data.restaurantId,
+          data.planId,
+          data.amount,
+        ],
+      );
 
     await client.query("COMMIT");
 
@@ -215,91 +345,112 @@ export async function reserveAsaasCheckoutSession(
   }
 }
 
-/* =========================================================
+/* =====================================================
    REGISTRAR CHECKOUT CRIADO PELO ASAAS
-   ========================================================= */
+
+   Somente atualiza uma reserva CREATING.
+===================================================== */
 
 export async function markAsaasCheckoutCreated(
   sessionId: string,
   asaasCheckoutId: string,
 ) {
-  const result = await pool.query<AsaasCheckoutSession>(
-    `
-    UPDATE asaas_checkout_sessions
-    SET
-      asaas_checkout_id = $2,
-      status = 'PENDING',
-      updated_at = NOW()
-    WHERE id = $1
-      AND status = 'CREATING'
-    RETURNING ${checkoutColumns}
-    `,
-    [sessionId, asaasCheckoutId],
-  );
+  const result =
+    await pool.query<AsaasCheckoutSession>(
+      `
+      UPDATE asaas_checkout_sessions
+
+      SET
+        asaas_checkout_id = $2,
+        status = 'PENDING',
+        updated_at = NOW()
+
+      WHERE id = $1
+        AND status = 'CREATING'
+
+      RETURNING ${checkoutColumns}
+      `,
+      [
+        sessionId,
+        asaasCheckoutId,
+      ],
+    );
 
   return result.rows[0];
 }
 
-/* =========================================================
+/* =====================================================
    REGISTRAR FALHA NA CRIAÇÃO
-   Usar somente quando houver certeza de que o checkout
-   não foi criado no gateway.
-   ========================================================= */
+
+   Somente marcar como FAILED quando houver
+   certeza de que o Asaas rejeitou o checkout.
+===================================================== */
 
 export async function markAsaasCheckoutFailed(
   sessionId: string,
 ) {
-  const result = await pool.query<AsaasCheckoutSession>(
-    `
-    UPDATE asaas_checkout_sessions
-    SET
-      status = 'FAILED',
-      updated_at = NOW()
-    WHERE id = $1
-      AND status = 'CREATING'
-    RETURNING ${checkoutColumns}
-    `,
-    [sessionId],
-  );
+  const result =
+    await pool.query<AsaasCheckoutSession>(
+      `
+      UPDATE asaas_checkout_sessions
+
+      SET
+        status = 'FAILED',
+        updated_at = NOW()
+
+      WHERE id = $1
+        AND status = 'CREATING'
+
+      RETURNING ${checkoutColumns}
+      `,
+      [sessionId],
+    );
 
   return result.rows[0];
 }
 
-/* =========================================================
-   BUSCAR CHECKOUT LOCAL
-   ========================================================= */
+/* =====================================================
+   BUSCAR CHECKOUT LOCAL POR ID
+===================================================== */
 
 export async function findAsaasCheckoutSessionById(
   sessionId: string,
 ) {
-  const result = await pool.query<AsaasCheckoutSession>(
-    `
-    SELECT ${checkoutColumns}
-    FROM asaas_checkout_sessions
-    WHERE id = $1
-    `,
-    [sessionId],
-  );
+  const result =
+    await pool.query<AsaasCheckoutSession>(
+      `
+      SELECT ${checkoutColumns}
+
+      FROM asaas_checkout_sessions
+
+      WHERE id = $1
+      `,
+      [sessionId],
+    );
 
   return result.rows[0];
 }
 
-/* =========================================================
-   BUSCAR PELO ID DO ASAAS
-   Usado na conciliação dos webhooks.
-   ========================================================= */
+/* =====================================================
+   BUSCAR CHECKOUT PELO ID ASAAS
+
+   Utilizado na conciliação de webhooks.
+===================================================== */
 
 export async function findAsaasCheckoutByGatewayId(
   asaasCheckoutId: string,
 ) {
-  const result = await pool.query<AsaasCheckoutSession>(
-    `
-    SELECT ${checkoutColumns}
-    FROM asaas_checkout_sessions
-    WHERE asaas_checkout_id = $1
-    `,
-    [asaasCheckoutId],
-  );
+  const result =
+    await pool.query<AsaasCheckoutSession>(
+      `
+      SELECT ${checkoutColumns}
+
+      FROM asaas_checkout_sessions
+
+      WHERE asaas_checkout_id = $1
+      `,
+      [asaasCheckoutId],
+    );
 
   return result.rows[0];
 }

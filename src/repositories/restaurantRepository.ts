@@ -1,6 +1,12 @@
 
 import type { PoolClient } from "pg";
+
 import { pool } from "../database/database.js";
+import { AppError } from "../utils/AppError.js";
+
+/* =====================================================
+   TIPOS
+===================================================== */
 
 export type CreateRestaurantData = {
   owner_user_id: string;
@@ -25,6 +31,14 @@ export type UpdateRestaurantData = {
   opening_hours?: string | undefined;
 };
 
+type RestaurantCountRow = {
+  total: string;
+};
+
+type OwnerPlanRow = {
+  max_restaurants: number;
+};
+
 /* =====================================================
    LISTAR RESTAURANTES
 ===================================================== */
@@ -35,9 +49,12 @@ export async function listRestaurants() {
       restaurants.*,
       users.name AS owner_name,
       users.email AS owner_email
+
     FROM restaurants
+
     INNER JOIN users
       ON users.id = restaurants.owner_user_id
+
     ORDER BY restaurants.created_at DESC
   `);
 
@@ -57,10 +74,14 @@ export async function listRestaurantsForOwner(
       restaurants.*,
       users.name AS owner_name,
       users.email AS owner_email
+
     FROM restaurants
+
     INNER JOIN users
       ON users.id = restaurants.owner_user_id
+
     WHERE restaurants.owner_user_id = $1
+
     ORDER BY restaurants.created_at DESC
     `,
     [ownerUserId],
@@ -73,16 +94,21 @@ export async function listRestaurantsForOwner(
    BUSCAR RESTAURANTE POR ID
 ===================================================== */
 
-export async function findRestaurantById(id: string) {
+export async function findRestaurantById(
+  id: string,
+) {
   const result = await pool.query(
     `
     SELECT
       restaurants.*,
       users.name AS owner_name,
       users.email AS owner_email
+
     FROM restaurants
+
     INNER JOIN users
       ON users.id = restaurants.owner_user_id
+
     WHERE restaurants.id = $1
     `,
     [id],
@@ -105,9 +131,12 @@ export async function findRestaurantByIdForOwner(
       restaurants.*,
       users.name AS owner_name,
       users.email AS owner_email
+
     FROM restaurants
+
     INNER JOIN users
       ON users.id = restaurants.owner_user_id
+
     WHERE restaurants.id = $1
       AND restaurants.owner_user_id = $2
     `,
@@ -157,41 +186,207 @@ export async function findRestaurantByAsaasCustomerId(
 
 /* =====================================================
    CRIAR RESTAURANTE
+
+   REGRAS DO SERVIU:
+
+   - A assinatura pertence ao proprietário.
+   - O primeiro restaurante pode ser criado
+     antes da contratação.
+   - Restaurantes adicionais exigem
+     assinatura ACTIVE.
+   - O limite vem de plans.max_restaurants.
+   - Restaurantes BLOCKED também contam.
+   - O MASTER também respeita o limite.
+   - Cadastros simultâneos são serializados
+     pelo bloqueio da linha do proprietário.
+
+   IMPORTANTE:
+
+   Esta função controla o CADASTRO.
+   A autorização para operar o restaurante
+   deve continuar sendo verificada pelos
+   serviços de acesso.
 ===================================================== */
 
 export async function createRestaurant(
   data: CreateRestaurantData,
 ) {
-  const result = await pool.query(
-    `
-    INSERT INTO restaurants (
-      owner_user_id,
-      name,
-      slug,
-      description,
-      logo_url,
-      whatsapp,
-      phone,
-      address,
-      opening_hours
-    )
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-    RETURNING *
-    `,
-    [
-      data.owner_user_id,
-      data.name,
-      data.slug,
-      data.description ?? null,
-      data.logo_url ?? null,
-      data.whatsapp ?? null,
-      data.phone ?? null,
-      data.address ?? null,
-      data.opening_hours ?? null,
-    ],
-  );
+  const client = await pool.connect();
 
-  return result.rows[0];
+  try {
+    await client.query("BEGIN");
+
+    /* =================================================
+       1. BLOQUEAR O PROPRIETÁRIO
+
+       Duas operações de criação para o mesmo
+       proprietário passam por esta linha.
+
+       Isso impede que ambas contem a mesma
+       quantidade de restaurantes simultaneamente.
+    ================================================= */
+
+    const ownerResult = await client.query(
+      `
+      SELECT id
+      FROM users
+      WHERE id = $1
+      FOR UPDATE
+      `,
+      [data.owner_user_id],
+    );
+
+    if (ownerResult.rowCount === 0) {
+      throw new AppError(
+        "Proprietário não encontrado",
+        404,
+      );
+    }
+
+    /* =================================================
+       2. CONTAR RESTAURANTES EXISTENTES
+
+       Todos os restaurantes consomem uma vaga,
+       inclusive os bloqueados.
+    ================================================= */
+
+    const countResult =
+      await client.query<RestaurantCountRow>(
+        `
+        SELECT COUNT(*)::text AS total
+        FROM restaurants
+        WHERE owner_user_id = $1
+        `,
+        [data.owner_user_id],
+      );
+
+    const totalRestaurants = Number(
+      countResult.rows[0]?.total ?? 0,
+    );
+
+    /* =================================================
+       3. VALIDAR LIMITE DO PLANO
+
+       Permite o primeiro restaurante para
+       que o usuário consiga contratar o plano.
+
+       A partir do segundo, exige assinatura
+       ativa e plano vinculado ao checkout pago.
+    ================================================= */
+
+    if (totalRestaurants >= 1) {
+      const planResult =
+        await client.query<OwnerPlanRow>(
+          `
+          SELECT
+            p.max_restaurants
+
+          FROM subscriptions s
+
+          INNER JOIN asaas_checkout_sessions c
+            ON c.subscription_id = s.id
+           AND c.owner_user_id = s.owner_user_id
+           AND c.asaas_subscription_id =
+               s.asaas_subscription_id
+           AND c.status = 'PAID'
+
+          INNER JOIN plans p
+            ON p.id = c.plan_id
+
+          WHERE s.owner_user_id = $1
+            AND s.status = 'ACTIVE'
+            AND s.asaas_subscription_id IS NOT NULL
+
+          ORDER BY
+            c.created_at DESC,
+            c.id DESC
+
+          LIMIT 1
+          `,
+          [data.owner_user_id],
+        );
+
+      const plan = planResult.rows[0];
+
+      if (!plan) {
+        throw new AppError(
+          "É necessária uma assinatura ativa para cadastrar outros restaurantes",
+          403,
+        );
+      }
+
+      const maxRestaurants = Number(
+        plan.max_restaurants,
+      );
+
+      if (
+        !Number.isInteger(maxRestaurants) ||
+        maxRestaurants < 1
+      ) {
+        throw new AppError(
+          "O plano possui um limite de restaurantes inválido",
+          409,
+        );
+      }
+
+      if (
+        totalRestaurants >= maxRestaurants
+      ) {
+        throw new AppError(
+          `Seu plano permite no máximo ${maxRestaurants} restaurante(s)`,
+          409,
+        );
+      }
+    }
+
+    /* =================================================
+       4. CRIAR RESTAURANTE
+
+       O INSERT ocorre na mesma transação
+       utilizada para contar os restaurantes.
+    ================================================= */
+
+    const result = await client.query(
+      `
+      INSERT INTO restaurants (
+        owner_user_id,
+        name,
+        slug,
+        description,
+        logo_url,
+        whatsapp,
+        phone,
+        address,
+        opening_hours
+      )
+      VALUES (
+        $1, $2, $3, $4, $5,
+        $6, $7, $8, $9
+      )
+      RETURNING *
+      `,
+      [
+        data.owner_user_id,
+        data.name,
+        data.slug,
+        data.description ?? null,
+        data.logo_url ?? null,
+        data.whatsapp ?? null,
+        data.phone ?? null,
+        data.address ?? null,
+        data.opening_hours ?? null,
+      ],
+    );
+
+    await client.query("COMMIT");
+
+    return result.rows[0];
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 /* =====================================================
@@ -215,7 +410,9 @@ export async function updateRestaurant(
       address = $7,
       opening_hours = $8,
       updated_at = NOW()
+
     WHERE id = $9
+
     RETURNING *
     `,
     [
@@ -256,8 +453,10 @@ export async function updateRestaurantForOwner(
       address = $7,
       opening_hours = $8,
       updated_at = NOW()
+
     WHERE id = $9
       AND owner_user_id = $10
+
     RETURNING *
     `,
     [
@@ -291,7 +490,9 @@ export async function updateRestaurantAsaasCustomerId(
     SET
       asaas_customer_id = $2,
       updated_at = NOW()
+
     WHERE id = $1
+
     RETURNING *
     `,
     [id, asaasCustomerId],
@@ -307,19 +508,25 @@ export async function updateRestaurantAsaasCustomerId(
    - Preserva bloqueio financeiro existente.
 ===================================================== */
 
-export async function blockRestaurant(id: string) {
+export async function blockRestaurant(
+  id: string,
+) {
   const result = await pool.query(
     `
     UPDATE restaurants
     SET
       status = 'BLOCKED',
+
       admin_blocked_at = COALESCE(
         admin_blocked_at,
         NOW()
       ),
+
       updated_at = NOW()
+
     WHERE id = $1
       AND status IN ('ACTIVE', 'BLOCKED')
+
     RETURNING *
     `,
     [id],
@@ -333,10 +540,11 @@ export async function blockRestaurant(id: string) {
 
    - Remove apenas o bloqueio administrativo.
    - Não remove bloqueio financeiro.
-   - Se houver bloqueio financeiro, continua BLOCKED.
 ===================================================== */
 
-export async function activateRestaurant(id: string) {
+export async function activateRestaurant(
+  id: string,
+) {
   const result = await pool.query(
     `
     UPDATE restaurants
@@ -350,8 +558,10 @@ export async function activateRestaurant(id: string) {
       END,
 
       updated_at = NOW()
+
     WHERE id = $1
       AND status IN ('ACTIVE', 'BLOCKED')
+
     RETURNING *
     `,
     [id],
@@ -362,9 +572,21 @@ export async function activateRestaurant(id: string) {
 
 /* =====================================================
    EXCLUIR RESTAURANTE
+
+   ATENÇÃO:
+
+   A chave estrangeira de subscriptions
+   ainda precisa ser revisada para impedir
+   exclusão em cascata da assinatura do dono.
+
+   Não utilizar este método para excluir
+   restaurante vinculado à assinatura antes
+   dessa correção.
 ===================================================== */
 
-export async function deleteRestaurant(id: string) {
+export async function deleteRestaurant(
+  id: string,
+) {
   const result = await pool.query(
     `
     DELETE FROM restaurants
@@ -389,6 +611,7 @@ export async function userOwnsRestaurant(
     `
     SELECT id
     FROM restaurants
+
     WHERE id = $1
       AND owner_user_id = $2
     `,
@@ -402,8 +625,7 @@ export async function userOwnsRestaurant(
    BLOQUEIO ADMINISTRATIVO POR PROPRIETÁRIO
 
    - Bloqueia restaurantes do proprietário.
-   - Registra bloqueio administrativo mesmo
-     quando já estão bloqueados financeiramente.
+   - Preserva bloqueios financeiros.
 ===================================================== */
 
 export async function blockRestaurantsByOwnerUserId(
@@ -439,7 +661,6 @@ export async function blockRestaurantsByOwnerUserId(
 
    - Remove bloqueio administrativo.
    - Preserva bloqueio financeiro.
-   - Não libera restaurantes inadimplentes.
 ===================================================== */
 
 export async function activateRestaurantsByOwnerUserId(
@@ -472,13 +693,17 @@ export async function activateRestaurantsByOwnerUserId(
 }
 
 /* =====================================================
-   BLOQUEIO FINANCEIRO POR ASSINATURA
+   BLOQUEIO FINANCEIRO INDIVIDUAL
 
    - Bloqueia somente o restaurante informado.
    - Preserva bloqueio administrativo.
-   - Registra o bloqueio financeiro mesmo
-     se o restaurante já estiver bloqueado
-     administrativamente.
+   - Pode participar de transação externa.
+
+   NOTA:
+
+   O enforcement financeiro por proprietário
+   ainda precisará ser adaptado para atingir
+   todos os restaurantes da mesma assinatura.
 ===================================================== */
 
 export async function blockRestaurantForRecurringBilling(
@@ -513,14 +738,11 @@ export async function blockRestaurantForRecurringBilling(
 }
 
 /* =====================================================
-   DESBLOQUEIO FINANCEIRO POR ASSINATURA
+   DESBLOQUEIO FINANCEIRO INDIVIDUAL
 
    - Remove somente o bloqueio financeiro.
-   - Preserva bloqueio administrativo.
-   - Se estiver bloqueado pelo MASTER,
-     continua BLOCKED.
-   - Se não houver bloqueio administrativo,
-     volta para ACTIVE.
+   - Preserva bloqueio MASTER.
+   - Pode participar de transação externa.
 ===================================================== */
 
 export async function restoreRestaurantAfterRecurringBilling(

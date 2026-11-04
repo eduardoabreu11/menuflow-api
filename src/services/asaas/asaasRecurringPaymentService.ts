@@ -1,4 +1,3 @@
-
 import { pool } from "../../database/database.js";
 
 type AsaasPayment = {
@@ -276,7 +275,7 @@ export async function syncAsaasRecurringPayment(
       SELECT
         s.id,
         s.owner_user_id,
-        s.restaurant_id,
+        c.restaurant_id AS restaurant_id,
         s.monthly_price::float AS monthly_price,
         c.asaas_checkout_id
 
@@ -287,13 +286,19 @@ export async function syncAsaasRecurringPayment(
        AND c.asaas_subscription_id =
            s.asaas_subscription_id
        AND c.owner_user_id = s.owner_user_id
-       AND c.restaurant_id = s.restaurant_id
+
+      -- O checkout é a referência técnica da contratação.
+      -- A assinatura pertence ao dono, não a s.restaurant_id.
+      JOIN restaurants checkout_r
+        ON checkout_r.id = c.restaurant_id
+       AND checkout_r.owner_user_id = s.owner_user_id
 
       WHERE s.asaas_subscription_id = $1
         AND c.asaas_customer_id = $2
         AND c.status = 'PAID'
+        AND c.asaas_checkout_id IS NOT NULL
 
-      FOR UPDATE OF s
+      FOR UPDATE OF s, c
       `,
       [
         subscription.id,
@@ -301,18 +306,20 @@ export async function syncAsaasRecurringPayment(
       ],
     );
 
-    const local = linked.rows[0];
-
-    if (!local) {
+    // Apenas um checkout pago pode identificar esta assinatura.
+    // Não escolher arbitrariamente a primeira linha em caso de ambiguidade.
+    if (linked.rows.length !== 1) {
       await client.query("COMMIT");
 
       return {
         handled: true,
         processed: false,
         reason:
-          "Assinatura ainda não vinculada ao checkout local",
+          "Assinatura sem vínculo único com checkout pago",
       };
     }
+
+    const local = linked.rows[0]!;
 
     /* =====================================================
        VALIDAR VALOR E CHECKOUT

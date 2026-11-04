@@ -1,4 +1,3 @@
-
 import { pool } from "../database/database.js";
 
 import {
@@ -36,7 +35,7 @@ let lastSubscriptionId: string | null = null;
    - Exige vínculo com checkout PAID
    - Não considera assinaturas canceladas
    - Processa lotes pequenos
-   - Usa cursor para percorrer os restaurantes
+   - Usa cursor para percorrer as assinaturas
 ===================================================== */
 
 async function findSubscriptionCandidates(
@@ -50,10 +49,6 @@ async function findSubscriptionCandidates(
 
     FROM subscriptions s
 
-    INNER JOIN restaurants r
-      ON r.id = s.restaurant_id
-     AND r.owner_user_id = s.owner_user_id
-
     WHERE s.asaas_subscription_id IS NOT NULL
 
       AND s.status IN (
@@ -61,25 +56,26 @@ async function findSubscriptionCandidates(
         'OVERDUE'
       )
 
-      AND r.status IN (
-        'ACTIVE',
-        'BLOCKED'
+      -- Seleciona a assinatura por proprietário, mesmo que
+      -- s.restaurant_id seja NULL ou o dono tenha vários restaurantes.
+      AND EXISTS (
+        SELECT 1
+        FROM users u
+        WHERE u.id = s.owner_user_id
       )
 
       AND EXISTS (
         SELECT 1
-
         FROM asaas_checkout_sessions c
-
+        INNER JOIN restaurants checkout_r
+          ON checkout_r.id = c.restaurant_id
+         AND checkout_r.owner_user_id = s.owner_user_id
         WHERE c.subscription_id = s.id
-          AND c.restaurant_id = s.restaurant_id
           AND c.owner_user_id = s.owner_user_id
-
-          AND c.asaas_subscription_id =
-              s.asaas_subscription_id
-
+          AND c.asaas_subscription_id = s.asaas_subscription_id
           AND c.status = 'PAID'
           AND c.asaas_customer_id IS NOT NULL
+          AND c.asaas_checkout_id IS NOT NULL
       )
 
       AND (
