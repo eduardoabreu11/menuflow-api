@@ -4,6 +4,7 @@ import {
   type PausePreview,
 } from "./asaasBillingPausePreviewService.js";
 import type { BillingPauseState } from "./asaasSubscriptionPausePolicy.js";
+import { reconcileFutureInvoicesAfterPause } from "./asaasFutureInvoiceCleanupService.js";
 
 /**
  * ETAPA 4 - Orquestrador isolado de suspensao/reativacao.
@@ -13,7 +14,8 @@ import type { BillingPauseState } from "./asaasSubscriptionPausePolicy.js";
  * - Somente Asaas Sandbox;
  * - Flag separada ASAAS_BILLING_PAUSE_MUTATIONS_ENABLED=true;
  * - Chamado pelo worker de suspensao e pelo servico de reavaliacao do webhook;
- * - NUNCA apaga faturas, altera pagamentos ou mexe em bloqueios MASTER.
+ * - Faturas pre-geradas so sao removidas apos INACTIVE confirmado,
+ *   com auditoria por ID; nunca apaga faturas pagas ou bloqueios MASTER.
  *
  * O estado *_PENDING e gravado ANTES do PUT. Falhas de rede deixam
  * a operacao pendente, e a proxima chamada consulta o gateway antes
@@ -213,6 +215,7 @@ async function readLockedOwner(
     SELECT id, status, admin_blocked_at, billing_blocked_at
       FROM restaurants
      WHERE owner_user_id = $1
+       AND status IS DISTINCT FROM 'INACTIVE'
      ORDER BY id
      FOR UPDATE
   `, [owners.rows[0]!.id]);
@@ -281,6 +284,23 @@ async function reserveOperation(
       operation === "RESUME" ? preview.nextDueDate : null]);
     if (event.rows.length !== 1) return false;
 
+    // Registra a lista imutavel de faturas pre-geradas ANTES de falar com
+    // o Asaas. O DELETE individual so acontece apos confirmar INACTIVE.
+    if (operation === "PAUSE") {
+      const futures = preview.futurePendingPaymentIds ?? [];
+      if (new Set(futures).size !== futures.length ||
+          futures.some(paymentId => !/^pay_[A-Za-z0-9]+$/.test(paymentId) || paymentId === preview.paymentId)) {
+        throw new Error("Lista de faturas futuras invalida");
+      }
+      for (const paymentId of futures) {
+        await client.query(`
+          INSERT INTO asaas_future_invoice_cleanup
+            (subscription_id, pause_event_id, asaas_payment_id, state)
+          VALUES ($1, $2, $3, 'PLANNED')
+        `, [locked.subscription.id, event.rows[0]!.id, paymentId]);
+      }
+    }
+
     // Somente quando o banco ainda estava ACTIVE: bloquear tudo
     // antes do PUT. Em caso de falha SQL, o evento e os bloqueios
     // sao revertidos juntos pela transacao.
@@ -297,6 +317,7 @@ async function reserveOperation(
           billing_blocked_at = COALESCE(billing_blocked_at, NOW()),
           updated_at = NOW()
          WHERE owner_user_id = $1
+           AND status IS DISTINCT FROM 'INACTIVE'
       `, [locked.subscription.owner_user_id]);
       if ((restUpdate.rowCount ?? 0) !== locked.restaurants.length) {
         throw new Error("Nao foi possivel bloquear todos os restaurantes");
@@ -449,6 +470,25 @@ async function reconcilePending(
       pending: true,
     });
   }
+  if (event.operation === "PAUSE") {
+    // Confirmar que faturas futuras do periodo bloqueado foram removidas,
+    // sem tocar nas confirmadas. Falhas mantem PAUSE_PENDING e acesso bloqueado.
+    try {
+      const cleanup = await reconcileFutureInvoicesAfterPause(client, {
+        localSubscriptionId: local.id,
+        pauseEventId: event.id,
+        asaasSubscriptionId: id,
+        asaasCustomerId: local.asaas_customer_id,
+        expectedAmount: local.monthly_price,
+        triggerPaymentId: event.asaas_payment_id,
+      });
+      if (!cleanup.done) {
+        return result("REVIEW", cleanup.reason, { pending: true });
+      }
+    } catch (error) {
+      return result("REVIEW", `Conciliacao de faturas falhou: ${String(error)}`, { pending: true });
+    }
+  }
   if (event.operation === "RESUME") {
     const payment = await requestAsaas<GatewayPayment>(
       "GET", `/payments/${encodeURIComponent(event.asaas_payment_id)}`,
@@ -470,7 +510,7 @@ async function reconcilePending(
         pending: true,
       });
     }
-    return result(event.operation, "Asaas confirmado e operacao finalizada no banco de testes", {
+    return result(event.operation, "Asaas confirmado e operacao finalizada no banco autorizado", {
       applied: true,
       paymentId: event.asaas_payment_id,
       ...(event.requested_next_due_date ? { nextDueDate: event.requested_next_due_date } : {}),
@@ -484,6 +524,7 @@ async function reconcilePending(
 
 export async function executeAsaasBillingPauseTransition(
   asaasSubscriptionId: string,
+  options?: { testToday?: string },
 ): Promise<BillingPauseTransitionResult> {
   if (!SUB_ID.test(asaasSubscriptionId)) throw new Error("Assinatura Asaas invalida");
   const client = await pool.connect();
@@ -491,6 +532,27 @@ export async function executeAsaasBillingPauseTransition(
   let discard = false;
   try {
     await assertIsolatedContext(client, asaasSubscriptionId);
+    if (options?.testToday !== undefined) {
+      // Excecao EXCLUSIVA de homologacao: nunca usada por worker ou webhook.
+      // Nao habilita alteracao de relogio em ambientes remotos/producao.
+      const dbName = await client.query<{ name: string }>("SELECT current_database() AS name");
+      const date = options.testToday;
+      const parsed = new Date(`${date}T00:00:00.000Z`);
+      const nowParts = new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit",
+      }).formatToParts(new Date());
+      const part = (type: string): string => nowParts.find(p => p.type === type)?.value ?? "";
+      const today = `${part("year")}-${part("month")}-${part("day")}`;
+      const daysAhead = (parsed.getTime() - Date.parse(`${today}T00:00:00.000Z`)) / 86400000;
+      if (process.env.ASAAS_BILLING_PAUSE_TEST_CLOCK_ENABLED !== "true" ||
+          dbName.rows[0]?.name !== "serviu_dev" ||
+          process.env.ASAAS_BILLING_PAUSE_ALLOWED_SUBSCRIPTION_ID !== asaasSubscriptionId ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+          Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date ||
+          !Number.isInteger(daysAhead) || daysAhead < 0 || daysAhead > 7) {
+        throw new Error("Data simulada para escrita exige Sandbox, serviu_dev e permissao explicita (maximo 7 dias)");
+      }
+    }
     const advisory = await client.query<{ acquired: boolean }>(`
       SELECT pg_try_advisory_lock($1::integer, hashtext($2::text)) AS acquired
     `, [LOCK_NAMESPACE, asaasSubscriptionId]);
@@ -507,7 +569,13 @@ export async function executeAsaasBillingPauseTransition(
       return await reconcilePending(client, asaasSubscriptionId);
     }
 
-    const preview = await previewAsaasBillingPause(asaasSubscriptionId);
+    const preview = await previewAsaasBillingPause(
+      asaasSubscriptionId,
+      options?.testToday ? { testToday: options.testToday } : undefined,
+    );
+    if (options?.testToday && preview.action !== "PAUSE") {
+      return result("REVIEW", "Data simulada so autoriza suspensao, nunca reativacao");
+    }
     if (preview.action === "NONE" || preview.action === "REVIEW") {
       return result(preview.action, preview.reason);
     }
@@ -521,7 +589,8 @@ export async function executeAsaasBillingPauseTransition(
       return result("REVIEW", "Banco nao esta pronto para a transicao; nenhuma escrita remota");
     }
 
-    // Somente a assinatura no Sandbox e alterada; nenhuma fatura e excluida.
+    // PUT em assinatura Sandbox. Cobrancas futuras so sao conciliadas
+    // no reconcilePending, apos GET confirmar que ficou INACTIVE.
     try {
       const body: Record<string, unknown> = preview.action === "PAUSE"
         ? { status: "INACTIVE", updatePendingPayments: false }

@@ -1,11 +1,12 @@
 import type { AuthUser } from "../config/jwt.js";
+import { AppError } from "../utils/AppError.js";
 
 import {
   listRestaurants,
   listRestaurantsForOwner,
   findRestaurantById,
   findRestaurantByIdForOwner,
-  findRestaurantBySlug,
+  findRestaurantBySlugForOwner,
   createRestaurant,
   updateRestaurant,
   updateRestaurantForOwner,
@@ -59,7 +60,9 @@ export async function createNewRestaurant(
     throw new Error("Slug do restaurante é obrigatório");
   }
 
-  const slugExists = await findRestaurantBySlug(data.slug);
+  const ownerId = user.role === "MASTER" ? data.owner_user_id : user.id;
+  if (!ownerId) throw new Error("ID do proprietário obrigatório");
+  const slugExists = await findRestaurantBySlugForOwner(data.slug, ownerId);
 
   if (slugExists) {
     throw new Error("Slug já cadastrado");
@@ -93,7 +96,10 @@ export async function updateRestaurantById(
   }
 
   if (user.role === "MASTER") {
-    const slugExists = await findRestaurantBySlug(data.slug);
+    const existing = await findRestaurantById(id);
+    if (!existing) throw new Error("Restaurante não encontrado");
+    const ownerId = existing.owner_user_id;
+    const slugExists = await findRestaurantBySlugForOwner(data.slug, ownerId);
 
     if (slugExists && slugExists.id !== id) {
       throw new Error("Slug já cadastrado");
@@ -118,7 +124,7 @@ export async function updateRestaurantById(
     throw new Error("Restaurante bloqueado");
   }
 
-  const slugExists = await findRestaurantBySlug(data.slug);
+  const slugExists = await findRestaurantBySlugForOwner(data.slug, user.id);
 
   if (slugExists && slugExists.id !== id) {
     throw new Error("Slug já cadastrado");
@@ -153,12 +159,11 @@ export async function activateRestaurantById(id: string) {
   return await activateRestaurant(id);
 }
 
-export async function deleteRestaurantById(id: string) {
+export async function deleteRestaurantById(id: string, user: AuthUser) {
   const restaurant = await findRestaurantById(id);
-
-  if (!restaurant) {
-    throw new Error("Restaurante não encontrado");
+  if (!restaurant) throw new AppError("Restaurante não encontrado", 404);
+  if (user.role !== "MASTER" && restaurant.owner_user_id !== user.id) {
+    throw new AppError("Acesso negado: restaurante de outro proprietário", 403);
   }
-
   return await deleteRestaurant(id);
 }

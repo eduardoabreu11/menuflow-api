@@ -22,6 +22,7 @@ export type PublicUser = Omit<User, "password">;
 type CreateUserData = {
   name: string;
   email: string;
+  cpf: string;
   password: string;
   role: UserRole;
 };
@@ -152,6 +153,7 @@ export async function createUser(
     INSERT INTO users (
       name,
       email,
+      cpf,
       password,
       role,
       is_active
@@ -161,6 +163,7 @@ export async function createUser(
       LOWER(TRIM($2)),
       $3,
       $4,
+      $5,
       true
     )
     RETURNING
@@ -177,6 +180,7 @@ export async function createUser(
     [
       data.name.trim(),
       data.email,
+      data.cpf,
       data.password,
       data.role,
     ],
@@ -268,6 +272,7 @@ export async function updateUserById(
 type CreatePendingPublicUserData = {
   name: string;
   email: string;
+  cpf: string;
   whatsapp: string;
   password: string; // Senha já criptografada pelo service
 };
@@ -280,6 +285,7 @@ export async function createPendingPublicUser(
     INSERT INTO users (
       name,
       email,
+      cpf,
       whatsapp,
       password,
       role,
@@ -293,6 +299,7 @@ export async function createPendingPublicUser(
       LOWER(TRIM($2)),
       $3,
       $4,
+      $5,
       'RESTAURANT_OWNER',
       false,
       false,
@@ -312,6 +319,7 @@ export async function createPendingPublicUser(
     [
       data.name.trim(),
       data.email,
+      data.cpf,
       data.whatsapp.trim(),
       data.password,
     ],

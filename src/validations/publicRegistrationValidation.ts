@@ -1,5 +1,6 @@
 
 import { z } from "zod";
+import { isValidCpf, normalizeCpf } from "../utils/cpf.js";
 
 const emailSchema = z
   .string()
@@ -15,6 +16,8 @@ export const publicRegisterBodySchema = z.object({
     .max(120, "O nome deve ter no máximo 120 caracteres"),
 
   email: emailSchema,
+
+  cpf: z.string().refine(isValidCpf, "Informe um CPF válido").transform(normalizeCpf),
 
   whatsapp: z
     .string()

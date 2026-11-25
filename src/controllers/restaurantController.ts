@@ -179,26 +179,13 @@ export async function activate(req: Request, res: Response) {
 
 export async function destroy(req: Request, res: Response) {
   try {
+    if (!req.user) throw new AppError("Usuário não autenticado", 401);
     const id = req.params.id;
-
-    if (!id || Array.isArray(id)) {
-      throw new AppError("ID inválido", 400);
-    }
-
-    const restaurant = await deleteRestaurantById(id);
-
-    return res.json({
-      message: "Restaurante removido com sucesso",
-      restaurant,
-    });
+    if (!id || Array.isArray(id)) throw new AppError("ID inválido", 400);
+    const restaurant = await deleteRestaurantById(id, req.user);
+    return res.json({ message: "Restaurante arquivado com sucesso", restaurant });
   } catch (error) {
-    if (error instanceof AppError) {
-      throw error;
-    }
-
-    throw new AppError(
-      getErrorMessage(error, "Erro ao remover restaurante"),
-      getStatusCode(error),
-    );
+    if (error instanceof AppError) throw error;
+    throw new AppError(getErrorMessage(error, "Erro ao excluir restaurante"), getStatusCode(error));
   }
 }

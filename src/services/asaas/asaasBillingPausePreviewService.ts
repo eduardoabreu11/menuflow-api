@@ -146,6 +146,7 @@ async function listPayments(subscriptionId: string): Promise<GatewayPayment[]> {
 
 export async function previewAsaasBillingPause(
   asaasSubscriptionId: string,
+  options?: { testToday?: string },
 ): Promise<PausePreview> {
   if (!ID_PATTERN.test(asaasSubscriptionId)) {
     throw new Error("ID de assinatura Asaas inválido");
@@ -220,7 +221,7 @@ export async function previewAsaasBillingPause(
       dueDate: p.dueDate,
       status: p.status,
     })),
-    today: todayBrazil(),
+    today: options?.testToday && isDate(options.testToday) ? options.testToday : todayBrazil(),
     graceDays: getGraceDays(),
     pausePaymentId: local.billing_pause_payment_id,
   });

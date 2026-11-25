@@ -99,11 +99,9 @@ async function hasLocalRecurringPayment(
   subscriptionId: string | null,
   checkoutId: string | null,
 ): Promise<boolean> {
-  const result = await pool.query(
+  const result = await pool.query<{ linked: boolean }>(
     `
-    SELECT 1
-
-    WHERE
+    SELECT (
       EXISTS (
         SELECT 1
         FROM subscriptions s
@@ -127,6 +125,7 @@ async function hasLocalRecurringPayment(
         WHERE p.gateway_payment_id = $3
           AND s.asaas_subscription_id IS NOT NULL
       )
+    ) AS linked
     `,
     [
       subscriptionId,
@@ -135,7 +134,7 @@ async function hasLocalRecurringPayment(
     ],
   );
 
-  return (result.rowCount ?? 0) > 0;
+  return result.rows[0]?.linked === true;
 }
 
 /* =====================================================
@@ -199,7 +198,7 @@ export async function recoverPendingAsaasWebhooks():
 
       AND (
         e.payload -> 'payment' ->> 'id'
-      ) ~ '^pay_[A-Za-z0-9]+$'
+      ) ~ '^pay_[A-Za-z0-9_]+$'
 
       AND (
         EXISTS (

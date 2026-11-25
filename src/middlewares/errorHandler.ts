@@ -59,6 +59,7 @@ export function errorHandler(
       users_email_unique_lower_idx: "E-mail já cadastrado",
       restaurants_slug_key: "Slug já cadastrado",
       restaurants_slug_unique_lower_idx: "Slug já cadastrado",
+      restaurants_owner_slug_unique_lower_idx: "Slug já cadastrado para este proprietário",
       plans_name_unique_lower_idx: "Nome do plano já cadastrado",
       categories_restaurant_name_unique_lower_idx:
         "Categoria já cadastrada neste restaurante",

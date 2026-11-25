@@ -55,6 +55,8 @@ export async function listRestaurants() {
     INNER JOIN users
       ON users.id = restaurants.owner_user_id
 
+    WHERE restaurants.status IS DISTINCT FROM 'INACTIVE'
+
     ORDER BY restaurants.created_at DESC
   `);
 
@@ -81,6 +83,7 @@ export async function listRestaurantsForOwner(
       ON users.id = restaurants.owner_user_id
 
     WHERE restaurants.owner_user_id = $1
+      AND restaurants.status IS DISTINCT FROM 'INACTIVE'
 
     ORDER BY restaurants.created_at DESC
     `,
@@ -110,6 +113,7 @@ export async function findRestaurantById(
       ON users.id = restaurants.owner_user_id
 
     WHERE restaurants.id = $1
+      AND restaurants.status IS DISTINCT FROM 'INACTIVE'
     `,
     [id],
   );
@@ -139,6 +143,7 @@ export async function findRestaurantByIdForOwner(
 
     WHERE restaurants.id = $1
       AND restaurants.owner_user_id = $2
+      AND restaurants.status IS DISTINCT FROM 'INACTIVE'
     `,
     [id, ownerUserId],
   );
@@ -150,18 +155,17 @@ export async function findRestaurantByIdForOwner(
    BUSCAR RESTAURANTE POR SLUG
 ===================================================== */
 
-export async function findRestaurantBySlug(
+export async function findRestaurantBySlugForOwner(
   slug: string,
+  ownerUserId: string,
 ) {
   const result = await pool.query(
-    `
-    SELECT *
-    FROM restaurants
-    WHERE slug = $1
-    `,
-    [slug],
+    `SELECT * FROM restaurants
+     WHERE owner_user_id = $1 AND lower(trim(slug)) = lower(trim($2))
+       AND status IS DISTINCT FROM 'INACTIVE'
+     LIMIT 1`,
+    [ownerUserId, slug],
   );
-
   return result.rows[0];
 }
 
@@ -256,6 +260,7 @@ export async function createRestaurant(
         SELECT COUNT(*)::text AS total
         FROM restaurants
         WHERE owner_user_id = $1
+          AND status IS DISTINCT FROM 'INACTIVE'
         `,
         [data.owner_user_id],
       );
@@ -584,19 +589,38 @@ export async function activateRestaurant(
    dessa correção.
 ===================================================== */
 
-export async function deleteRestaurant(
-  id: string,
-) {
-  const result = await pool.query(
-    `
-    DELETE FROM restaurants
-    WHERE id = $1
-    RETURNING *
-    `,
-    [id],
-  );
-
-  return result.rows[0];
+export async function deleteRestaurant(id: string) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const current = await client.query(
+      `SELECT id, owner_user_id FROM restaurants
+       WHERE id = $1 AND status IS DISTINCT FROM 'INACTIVE'`, [id],
+    );
+    if (!current.rows[0]) throw new AppError("Restaurante não encontrado", 404);
+    const ownerId = current.rows[0].owner_user_id;
+    // A criacao usa o mesmo lock, evitando contagens inconsistentes.
+    await client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [ownerId]);
+    const subscription = await client.query(
+      "SELECT id FROM subscriptions WHERE restaurant_id = $1 LIMIT 1", [id],
+    );
+    if (subscription.rows.length) {
+      throw new AppError("Este restaurante está vinculado a uma assinatura. Não é possível excluí-lo sem revisar o vínculo financeiro.", 409);
+    }
+    const result = await client.query(
+      `UPDATE restaurants
+         SET status = 'INACTIVE', updated_at = NOW()
+         WHERE id = $1 AND status IS DISTINCT FROM 'INACTIVE'
+         RETURNING *`, [id],
+    );
+    await client.query("COMMIT");
+    return result.rows[0];
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 /* =====================================================

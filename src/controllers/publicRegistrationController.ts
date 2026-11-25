@@ -19,6 +19,7 @@ export async function registerPublic(
   const result = await registerPublicUser({
     name: req.body.name,
     email: req.body.email,
+    cpf: req.body.cpf,
     whatsapp: req.body.whatsapp,
     password: req.body.password,
   });

@@ -64,6 +64,7 @@ export async function store(req: Request, res: Response) {
     const {
       name,
       description,
+      benefits,
       monthly_price,
       annual_price,
       max_restaurants,
@@ -75,6 +76,7 @@ export async function store(req: Request, res: Response) {
     const plan = await createNewPlan({
       name,
       description,
+      benefits,
       monthly_price,
       annual_price,
       max_restaurants,

@@ -1,6 +1,15 @@
 import { pool } from "../database/database.js";
 
 export class PublicMenuRepository {
+  async findRestaurantById(id: string) {
+    const result = await pool.query(
+      `SELECT id, name, slug, description, logo_url, whatsapp, phone, address, opening_hours
+       FROM restaurants WHERE id = $1 AND status = 'ACTIVE' LIMIT 1`,
+      [id],
+    );
+    return result.rows[0];
+  }
+
   async findRestaurantBySlug(slug: string) {
     const result = await pool.query(
       `
@@ -15,8 +24,9 @@ export class PublicMenuRepository {
         address,
         opening_hours
       FROM restaurants
-      WHERE slug = $1
+      WHERE lower(trim(slug)) = lower(trim($1))
         AND status = 'ACTIVE'
+      ORDER BY created_at ASC, id ASC
       LIMIT 1
       `,
       [slug],

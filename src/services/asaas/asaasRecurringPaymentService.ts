@@ -8,6 +8,7 @@ type AsaasPayment = {
   status: string;
   value: number;
   dueDate: string;
+  originalDueDate?: string | null;
   paymentDate?: string | null;
   clientPaymentDate?: string | null;
   confirmedDate?: string | null;
@@ -141,7 +142,7 @@ export async function syncAsaasRecurringPayment(
   paymentId: string,
   eventId?: string,
 ): Promise<RecurringSyncResult> {
-  if (!/^pay_[A-Za-z0-9]+$/.test(paymentId)) {
+  if (!/^pay_[A-Za-z0-9_]+$/.test(paymentId)) {
     throw new Error("ID de cobrança Asaas inválido");
   }
 
@@ -211,6 +212,13 @@ export async function syncAsaasRecurringPayment(
         )
       : null;
 
+  // Uma alteração do vencimento no Sandbox não deve mudar
+  // a competência original da mensalidade no banco Serviu.
+  // O índice por assinatura/mês protege essa competência.
+  const billingDueDate = validDate(payment.originalDueDate)
+    ? payment.originalDueDate
+    : payment.dueDate;
+
   const gatewaySnapshot = {
     id: payment.id,
     subscription: payment.subscription,
@@ -219,6 +227,7 @@ export async function syncAsaasRecurringPayment(
     status: payment.status,
     value: payment.value,
     dueDate: payment.dueDate,
+    originalDueDate: payment.originalDueDate ?? null,
     paymentDate: payment.paymentDate ?? null,
     confirmedDate: payment.confirmedDate ?? null,
   };
@@ -338,10 +347,62 @@ export async function syncAsaasRecurringPayment(
     }
 
     /* =====================================================
+       CONFLITO DE COMPETÊNCIA: FATURA ASAAS DIFERENTE
+
+       Dois IDs de cobrança diferentes não podem ocupar
+       a mesma competência não cancelada no Serviu.
+       Não substituir uma mensalidade paga por uma nova
+       cobrança PENDING. Preservamos o evento na inbox
+       para auditoria/recuperação e devolvemos 200 ao Asaas
+       por meio do controller (processed=false).
+    ===================================================== */
+
+    const competingPayment = await client.query<{
+      gateway_payment_id: string | null;
+      status: string;
+    }>(
+      `
+      SELECT gateway_payment_id, status
+      FROM payments
+      WHERE subscription_id = $1
+        AND EXTRACT(YEAR FROM due_date) = EXTRACT(YEAR FROM $2::date)
+        AND EXTRACT(MONTH FROM due_date) = EXTRACT(MONTH FROM $2::date)
+        AND status <> 'CANCELED'
+        AND gateway_payment_id IS DISTINCT FROM $3
+      FOR UPDATE
+      LIMIT 1
+      `,
+      [local.id, billingDueDate, payment.id],
+    );
+
+    if (competingPayment.rows.length > 0) {
+      const existing = competingPayment.rows[0]!;
+      console.warn('[ASAAS RECURRING] Competência ocupada por outra cobrança; revisão necessária', {
+        subscriptionId: local.id,
+        incomingPaymentId: payment.id,
+        incomingStatus: payment.status,
+        dueDate: billingDueDate,
+        existingPaymentId: existing.gateway_payment_id,
+        existingStatus: existing.status,
+      });
+      await client.query('COMMIT');
+      return {
+        handled: true,
+        processed: false,
+        reason: 'Competência mensal já ocupada por outra cobrança; revisão necessária',
+      };
+    }
+
+    /* =====================================================
        CRIAR OU ATUALIZAR COBRANÇA LOCAL
     ===================================================== */
 
-    const result = await client.query<{ id: string }>(
+    // Protege a transação contra uma inserção concorrente
+    // na mesma competência, sem transformar 23505 em HTTP 400.
+    await client.query('SAVEPOINT recurring_payment_write');
+    let result;
+    try {
+      result = await client.query<{ id: string }>(
       `
       INSERT INTO payments (
         owner_user_id,
@@ -382,7 +443,10 @@ export async function syncAsaasRecurringPayment(
       DO UPDATE SET
         status = EXCLUDED.status,
         amount = EXCLUDED.amount,
-        due_date = EXCLUDED.due_date,
+        -- Nunca migrar a competência de uma cobrança já registrada:
+        -- atrasos simulados podem mover dueDate para outro mês.
+        -- O vencimento efetivo permanece auditado em gateway_response.
+        due_date = payments.due_date,
         paid_at = EXCLUDED.paid_at,
         gateway_status = EXCLUDED.gateway_status,
         gateway_response = EXCLUDED.gateway_response,
@@ -400,7 +464,7 @@ export async function syncAsaasRecurringPayment(
         local.restaurant_id,
         local.id,
         payment.value,
-        payment.dueDate,
+        billingDueDate,
         localStatus,
         paidAt,
         payment.id,
@@ -409,6 +473,30 @@ export async function syncAsaasRecurringPayment(
         payment.invoiceUrl ?? null,
       ],
     );
+
+    } catch (error) {
+      const pgError = error as { code?: string; constraint?: string };
+      if (
+        pgError.code !== '23505' ||
+        pgError.constraint !== 'unique_active_payment_by_subscription_month'
+      ) {
+        throw error;
+      }
+
+      await client.query('ROLLBACK TO SAVEPOINT recurring_payment_write');
+      console.warn('[ASAAS RECURRING] Conflito concorrente de competência; revisão necessária', {
+        subscriptionId: local.id,
+        incomingPaymentId: payment.id,
+        dueDate: billingDueDate,
+      });
+      await client.query('COMMIT');
+      return {
+        handled: true,
+        processed: false,
+        reason: 'Competência mensal ocupada durante sincronização; revisão necessária',
+      };
+    }
+    await client.query('RELEASE SAVEPOINT recurring_payment_write');
 
     const localPayment = result.rows[0];
 

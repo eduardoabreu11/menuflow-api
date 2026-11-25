@@ -27,6 +27,17 @@ function getErrorMessage(error: unknown, fallback: string) {
 }
 
 export class PublicMenuController {
+  async showById(req: Request, res: Response) {
+    try {
+      const id = String(req.params.id);
+      const menu = await publicMenuService.findById(id);
+      return res.json(menu);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw new AppError(getErrorMessage(error, "Erro ao buscar cardápio público"), getStatusCode(error));
+    }
+  }
+
   async show(req: Request, res: Response) {
     try {
       const slug = String(req.params.slug);

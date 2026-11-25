@@ -14,10 +14,12 @@ import {
 
 import { sendEmailService } from "./emailService.js";
 import { AppError } from "../utils/AppError.js";
+import { isValidCpf, normalizeCpf } from "../utils/cpf.js";
 
 type RegistrationInput = {
   name: string;
   email: string;
+  cpf: string;
   whatsapp: string;
   password: string;
 };
@@ -54,6 +56,7 @@ async function sendRegistrationCode(userId: string, email: string) {
 export async function registerPublicUser(data: RegistrationInput) {
   const name = data.name?.trim();
   const email = normalizeEmail(data.email ?? "");
+  const cpf = normalizeCpf(data.cpf ?? "");
   const whatsapp = data.whatsapp?.replace(/\D/g, "") ?? "";
   const password = data.password ?? "";
 
@@ -62,6 +65,9 @@ export async function registerPublicUser(data: RegistrationInput) {
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     throw new AppError("Informe um e-mail válido", 400);
+  }
+  if (!isValidCpf(cpf)) {
+    throw new AppError("Informe um CPF válido", 400);
   }
   if (whatsapp.length < 10 || whatsapp.length > 15) {
     throw new AppError("Informe um WhatsApp válido", 400);
@@ -89,12 +95,16 @@ export async function registerPublicUser(data: RegistrationInput) {
     user = await createPendingPublicUser({
       name,
       email,
+      cpf,
       whatsapp,
       password: hashedPassword,
     });
   } catch (error: any) {
     if (error?.code === "23505") {
-      throw new AppError("Este e-mail já está cadastrado", 409);
+      if (error?.constraint === "users_cpf_unique_idx") {
+        throw new AppError("Este CPF já está cadastrado", 409);
+      }
+      throw new AppError("E-mail ou CPF já cadastrado", 409);
     }
     throw error;
   }

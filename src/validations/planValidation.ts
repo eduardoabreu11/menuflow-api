@@ -15,6 +15,8 @@ export const createPlanBodySchema = z
       .optional()
       .nullable(),
 
+    benefits: z.array(z.string().trim().min(2).max(140)).max(20).optional(),
+
     monthly_price: z
       .coerce
       .number()
@@ -66,6 +68,8 @@ export const updatePlanBodySchema = z
       .max(500, "Descrição deve ter no máximo 500 caracteres")
       .optional()
       .nullable(),
+
+    benefits: z.array(z.string().trim().min(2).max(140)).max(20).optional(),
 
     monthly_price: z
       .coerce

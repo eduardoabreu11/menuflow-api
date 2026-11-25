@@ -13,6 +13,7 @@ import {
 
 import { generateToken, type UserRole } from "../config/jwt.js";
 import { AppError } from "../utils/AppError.js";
+import { isValidCpf, normalizeCpf } from "../utils/cpf.js";
 
 type LoginData = {
   email: string;
@@ -22,6 +23,7 @@ type LoginData = {
 type CreateUserData = {
   name: string;
   email: string;
+  cpf: string;
   password: string;
   role: UserRole;
 };
@@ -87,16 +89,26 @@ export async function getUserById(id: string) {
 }
 
 export async function createNewUser(data: CreateUserData) {
+  if (!isValidCpf(data.cpf ?? "")) throw new AppError("Informe um CPF válido", 400);
   const hashedPassword = await bcrypt.hash(data.password, 10);
 
-  const user = await createUser({
-    name: data.name,
-    email: data.email,
-    password: hashedPassword,
-    role: data.role,
-  });
-
-  return user;
+  try {
+    return await createUser({
+      name: data.name,
+      email: data.email,
+      cpf: normalizeCpf(data.cpf),
+      password: hashedPassword,
+      role: data.role,
+    });
+  } catch (error: any) {
+    if (error?.code === "23505") {
+      throw new AppError(
+        error?.constraint === "users_cpf_unique_idx" ? "Este CPF já está cadastrado" : "E-mail ou CPF já cadastrado",
+        409,
+      );
+    }
+    throw error;
+  }
 }
 
 export async function updateUser(id: string, data: UpdateUserData) {

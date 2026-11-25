@@ -26,6 +26,20 @@ const INTERVAL_MS = 5 * 60 * 1000;
 const BATCH_SIZE = 10;
 const once = process.argv.includes("--once");
 const applyArg = process.argv.includes("--apply");
+const dateArgs = process.argv.filter(arg => arg.startsWith("--test-date="));
+if (dateArgs.length > 1) throw new Error("Use apenas um --test-date");
+const simulatedDate = dateArgs[0]?.slice("--test-date=".length);
+if (simulatedDate && (applyArg || !once)) {
+  throw new Error("--test-date exige --once e proibe --apply");
+}
+if (simulatedDate) {
+  const date = new Date(`${simulatedDate}T00:00:00.000Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(simulatedDate) ||
+      Number.isNaN(date.getTime()) ||
+      date.toISOString().slice(0, 10) !== simulatedDate) {
+    throw new Error("--test-date exige data valida YYYY-MM-DD");
+  }
+}
 const enabled = process.env.ASAAS_BILLING_PAUSE_WORKER_ENABLED === "true";
 const apply =
   applyArg && process.env.ASAAS_BILLING_PAUSE_MUTATIONS_ENABLED === "true";
@@ -52,7 +66,7 @@ async function ensureSafeEnvironment(): Promise<void> {
     );
   }
   if (apply) {
-    if (!['localhost', '127.0.0.1', '::1'].includes(process.env.DB_HOST ?? '')) {
+    if (!["localhost", "127.0.0.1", "::1"].includes(process.env.DB_HOST ?? "")) {
       throw new Error("Escritas exigem PostgreSQL local");
     }
     const db = await pool.query<{ name: string }>(
@@ -163,14 +177,35 @@ async function tick(): Promise<void> {
             reason: executed.reason,
           });
         } else {
+          // Uma operacao *_PENDING nunca deve ser descrita como decisao
+          // normal da politica: exige reconciliacao remota pelo orquestrador.
+          // O worker sem --apply nao executa reconciliacao com escritas.
+          if (
+            c.billing_pause_state === "PAUSE_PENDING" ||
+            c.billing_pause_state === "RESUME_PENDING"
+          ) {
+            console.warn("[ASAAS PAUSE] Operacao pendente:", {
+              subscriptionId: c.id,
+              asaasSubscriptionId: c.asaas_subscription_id,
+              state: c.billing_pause_state,
+              reason:
+                "Requer conciliacao do estado remoto antes de finalizar. " +
+                "Modo somente leitura: nenhuma transicao executada.",
+              applied: false,
+            });
+            continue;
+          }
+
           const preview = await previewAsaasBillingPause(
             c.asaas_subscription_id,
+            simulatedDate ? { testToday: simulatedDate } : undefined,
           );
           console.log("[ASAAS PAUSE] Somente leitura:", {
             subscriptionId: c.id,
             state: c.billing_pause_state,
             action: preview.action,
             reason: preview.reason,
+            futurePendingPaymentIds: preview.futurePendingPaymentIds ?? [],
             applied: false,
           });
         }

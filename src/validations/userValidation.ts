@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidCpf, normalizeCpf } from "../utils/cpf.js";
 
 const userRoleSchema = z.enum([
   "MASTER",
@@ -20,6 +21,8 @@ export const createUserBodySchema = z
       .email("E-mail inválido")
       .max(255, "E-mail deve ter no máximo 255 caracteres")
       .transform((email) => email.toLowerCase()),
+
+    cpf: z.string().refine(isValidCpf, "Informe um CPF válido").transform(normalizeCpf),
 
     password: z
       .string()

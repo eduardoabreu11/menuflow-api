@@ -1,12 +1,6 @@
+import { asaasConfig, ensureAsaasConfigured } from "../../config/asaas.js";
 
-import {
-  asaasConfig,
-  ensureAsaasConfigured,
-} from "../../config/asaas.js";
-
-import {
-  findPlanById,
-} from "../../repositories/planRepository.js";
+import { findPlanById } from "../../repositories/planRepository.js";
 
 import {
   reserveAsaasCheckoutSession,
@@ -16,10 +10,7 @@ import {
 
 import { AppError } from "../../utils/AppError.js";
 
-import {
-  asaasRequest,
-  AsaasRejectedRequestError,
-} from "./asaasClient.js";
+import { asaasRequest, AsaasRejectedRequestError } from "./asaasClient.js";
 
 /* =========================================================
    TIPOS
@@ -41,7 +32,6 @@ const CHECKOUT_EXPIRATION_MINUTES = 60;
    URL DO CHECKOUT ASAAS
 ========================================================= */
 
-
 function getCheckoutUrl(asaasCheckoutId: string) {
   const id = encodeURIComponent(asaasCheckoutId);
 
@@ -52,14 +42,12 @@ function getCheckoutUrl(asaasCheckoutId: string) {
   return `https://asaas.com/checkoutSession/show?id=${id}`;
 }
 
-
 /* =========================================================
    URL PUBLICA DE RETORNO DO ASAAS
 ========================================================= */
 
 function getFrontendBaseUrl() {
-  const configuredUrl =
-    process.env.ASAAS_CHECKOUT_CALLBACK_BASE_URL?.trim();
+  const configuredUrl = process.env.ASAAS_CHECKOUT_CALLBACK_BASE_URL?.trim();
 
   if (!configuredUrl) {
     throw new AppError(
@@ -73,10 +61,7 @@ function getFrontendBaseUrl() {
   try {
     url = new URL(configuredUrl);
   } catch {
-    throw new AppError(
-      "ASAAS_CHECKOUT_CALLBACK_BASE_URL invalida",
-      500,
-    );
+    throw new AppError("ASAAS_CHECKOUT_CALLBACK_BASE_URL invalida", 500);
   }
 
   const hostname = url.hostname.toLowerCase();
@@ -127,19 +112,36 @@ function createCallbackUrl(
  * Revisar a data da primeira cobranca
  * antes de liberar o checkout em producao.
  */
-function getFirstBillingDate() {
-  const tomorrow = new Date(
-    Date.now() + 24 * 60 * 60 * 1000,
-  );
 
-  const date = new Intl.DateTimeFormat("sv-SE", {
+function getFirstBillingDate(): string {
+  const today = new Intl.DateTimeFormat("sv-SE", {
     timeZone: "America/Sao_Paulo",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).format(tomorrow);
+  }).format(new Date());
 
-  return `${date} 12:00:00`;
+  const [year, month, day] = today.split("-").map(Number) as [
+    number,
+    number,
+    number,
+  ];
+
+  const targetMonth = new Date(Date.UTC(year, month, 1));
+
+  const lastDayOfMonth = new Date(
+    Date.UTC(targetMonth.getUTCFullYear(), targetMonth.getUTCMonth() + 1, 0),
+  ).getUTCDate();
+
+  const billingDay = Math.min(day, lastDayOfMonth);
+
+  const nextDate = [
+    targetMonth.getUTCFullYear(),
+    String(targetMonth.getUTCMonth() + 1).padStart(2, "0"),
+    String(billingDay).padStart(2, "0"),
+  ].join("-");
+
+  return `${nextDate} 12:00:00`;
 }
 
 /* =========================================================
@@ -149,23 +151,14 @@ function getFirstBillingDate() {
 function getValidMonthlyPrice(value: unknown) {
   const price = Number(value);
 
-  if (
-    !Number.isFinite(price) ||
-    price <= 0
-  ) {
-    throw new AppError(
-      "O plano nao possui um preco mensal valido",
-      400,
-    );
+  if (!Number.isFinite(price) || price <= 0) {
+    throw new AppError("O plano nao possui um preco mensal valido", 400);
   }
 
   const rounded = Number(price.toFixed(2));
 
   if (rounded <= 0) {
-    throw new AppError(
-      "O valor do plano deve ser maior que zero",
-      400,
-    );
+    throw new AppError("O valor do plano deve ser maior que zero", 400);
   }
 
   return rounded;
@@ -180,8 +173,7 @@ function ensureCheckoutSandbox() {
 
   if (
     asaasConfig.environment !== "sandbox" ||
-    new URL(config.baseUrl).hostname !==
-      "api-sandbox.asaas.com"
+    new URL(config.baseUrl).hostname !== "api-sandbox.asaas.com"
   ) {
     throw new AppError(
       "Checkout temporariamente habilitado apenas no sandbox",
@@ -210,35 +202,26 @@ export async function createAsaasSubscriptionCheckoutService(
   const plan = await findPlanById(data.planId);
 
   if (!plan) {
-    throw new AppError(
-      "Plano nao encontrado",
-      404,
-    );
+    throw new AppError("Plano nao encontrado", 404);
   }
 
   if (plan.is_active !== true) {
-    throw new AppError(
-      "Este plano nao esta disponivel",
-      400,
-    );
+    throw new AppError("Este plano nao esta disponivel", 400);
   }
 
   // Preco sempre consultado no banco.
-  const amount = getValidMonthlyPrice(
-    plan.monthly_price,
-  );
+  const amount = getValidMonthlyPrice(plan.monthly_price);
 
   /* =====================================================
      RESERVAR CHECKOUT LOCAL
   ===================================================== */
 
-  const reserved =
-    await reserveAsaasCheckoutSession({
-      ownerUserId: data.ownerUserId,
-      restaurantId: data.restaurantId,
-      planId: data.planId,
-      amount,
-    });
+  const reserved = await reserveAsaasCheckoutSession({
+    ownerUserId: data.ownerUserId,
+    restaurantId: data.restaurantId,
+    planId: data.planId,
+    amount,
+  });
 
   const session = reserved.session;
 
@@ -248,19 +231,14 @@ export async function createAsaasSubscriptionCheckoutService(
 
   if (reserved.reused) {
     if (!session.asaas_checkout_id) {
-      throw new AppError(
-        "Checkout anterior sem identificacao do Asaas",
-        409,
-      );
+      throw new AppError("Checkout anterior sem identificacao do Asaas", 409);
     }
 
     return {
       message: "Checkout existente recuperado",
       session_id: session.id,
       checkout_id: session.asaas_checkout_id,
-      checkout_url: getCheckoutUrl(
-        session.asaas_checkout_id,
-      ),
+      checkout_url: getCheckoutUrl(session.asaas_checkout_id),
       status: session.status,
       plan_name: plan.name,
       amount,
@@ -284,23 +262,11 @@ export async function createAsaasSubscriptionCheckoutService(
     externalReference: session.id,
 
     callback: {
-      successUrl: createCallbackUrl(
-        frontendBaseUrl,
-        "success",
-        session.id,
-      ),
+      successUrl: createCallbackUrl(frontendBaseUrl, "success", session.id),
 
-      cancelUrl: createCallbackUrl(
-        frontendBaseUrl,
-        "cancel",
-        session.id,
-      ),
+      cancelUrl: createCallbackUrl(frontendBaseUrl, "cancel", session.id),
 
-      expiredUrl: createCallbackUrl(
-        frontendBaseUrl,
-        "expired",
-        session.id,
-      ),
+      expiredUrl: createCallbackUrl(frontendBaseUrl, "expired", session.id),
     },
 
     items: [
@@ -325,14 +291,10 @@ export async function createAsaasSubscriptionCheckoutService(
   let gatewayCheckout: AsaasCheckoutResponse;
 
   try {
-    gatewayCheckout =
-      await asaasRequest<AsaasCheckoutResponse>(
-        "/checkouts",
-        {
-          method: "POST",
-          body: payload,
-        },
-      );
+    gatewayCheckout = await asaasRequest<AsaasCheckoutResponse>("/checkouts", {
+      method: "POST",
+      body: payload,
+    });
   } catch (error) {
     /*
       Marcamos FAILED apenas quando o cliente
@@ -342,18 +304,11 @@ export async function createAsaasSubscriptionCheckoutService(
       conciliacao posterior.
     */
 
-    if (
-      error instanceof AsaasRejectedRequestError
-    ) {
+    if (error instanceof AsaasRejectedRequestError) {
       try {
-        await markAsaasCheckoutFailed(
-          session.id,
-        );
+        await markAsaasCheckoutFailed(session.id);
       } catch (databaseError) {
-        console.error(
-          "Erro ao registrar falha do checkout:",
-          databaseError,
-        );
+        console.error("Erro ao registrar falha do checkout:", databaseError);
       }
     }
 
@@ -368,10 +323,7 @@ export async function createAsaasSubscriptionCheckoutService(
     typeof gatewayCheckout?.id !== "string" ||
     gatewayCheckout.id.trim() === ""
   ) {
-    throw new AppError(
-      "Asaas nao retornou o identificador do checkout",
-      502,
-    );
+    throw new AppError("Asaas nao retornou o identificador do checkout", 502);
   }
 
   const checkoutId = gatewayCheckout.id;
@@ -380,11 +332,7 @@ export async function createAsaasSubscriptionCheckoutService(
      SALVAR CHECKOUT NO BANCO
   ===================================================== */
 
-  const updatedSession =
-    await markAsaasCheckoutCreated(
-      session.id,
-      checkoutId,
-    );
+  const updatedSession = await markAsaasCheckoutCreated(session.id, checkoutId);
 
   if (!updatedSession) {
     throw new AppError(

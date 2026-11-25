@@ -3,6 +3,7 @@ import { pool } from "../database/database.js";
 export type CreatePlanData = {
   name: string;
   description?: string | null;
+  benefits?: string[];
   monthly_price: number;
   annual_price?: number | null;
   max_restaurants?: number;
@@ -14,6 +15,7 @@ export type CreatePlanData = {
 export type UpdatePlanData = {
   name?: string;
   description?: string | null;
+  benefits?: string[];
   monthly_price?: number;
   annual_price?: number | null;
   max_restaurants?: number;
@@ -78,6 +80,7 @@ export async function createPlan(data: CreatePlanData) {
     INSERT INTO plans (
       name,
       description,
+      benefits,
       monthly_price,
       annual_price,
       max_restaurants,
@@ -85,12 +88,13 @@ export async function createPlan(data: CreatePlanData) {
       max_categories,
       max_users
     )
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
     RETURNING *
     `,
     [
       data.name,
       data.description ?? null,
+      data.benefits ?? [],
       data.monthly_price,
       data.annual_price ?? null,
       data.max_restaurants ?? 1,
@@ -110,19 +114,21 @@ export async function updatePlan(id: string, data: UpdatePlanData) {
     SET
       name = COALESCE($1, name),
       description = COALESCE($2, description),
-      monthly_price = COALESCE($3, monthly_price),
-      annual_price = COALESCE($4, annual_price),
-      max_restaurants = COALESCE($5, max_restaurants),
-      max_products = COALESCE($6, max_products),
-      max_categories = COALESCE($7, max_categories),
-      max_users = COALESCE($8, max_users),
+      benefits = COALESCE($3, benefits),
+      monthly_price = COALESCE($4, monthly_price),
+      annual_price = COALESCE($5, annual_price),
+      max_restaurants = COALESCE($6, max_restaurants),
+      max_products = COALESCE($7, max_products),
+      max_categories = COALESCE($8, max_categories),
+      max_users = COALESCE($9, max_users),
       updated_at = NOW()
-    WHERE id = $9
+    WHERE id = $10
     RETURNING *
     `,
     [
       data.name ?? null,
       data.description ?? null,
+      data.benefits ?? null,
       data.monthly_price ?? null,
       data.annual_price ?? null,
       data.max_restaurants ?? null,

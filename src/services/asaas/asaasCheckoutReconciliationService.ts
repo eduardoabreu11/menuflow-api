@@ -102,7 +102,7 @@ async function getAsaas<T>(path: string): Promise<T> {
 export async function reconcileAsaasPaymentById(
   paymentId: string,
 ): Promise<ReconciliationResult> {
-  if (!/^pay_[a-zA-Z0-9]+$/.test(paymentId)) {
+  if (!/^pay_[a-zA-Z0-9_]+$/.test(paymentId)) {
     return {
       linked: false,
       reason: "ID de cobrança inválido",
@@ -365,11 +365,8 @@ export async function reconcileStoredAsaasPayments(
     FROM asaas_webhook_events
     WHERE event_name LIKE 'PAYMENT_%'
       AND created_at >= NOW() - INTERVAL '2 days'
-      AND payload -> 'payment' ->> 'id' IS NOT NULL
-      AND (
-        payload -> 'payment' ->> 'checkoutSession' = $1
-        OR payload -> 'payment' ->> 'checkoutSession' IS NULL
-      )
+      AND (payload -> 'payment' ->> 'id') ~ '^pay_[A-Za-z0-9_]+$'
+      AND payload -> 'payment' ->> 'checkoutSession' = $1
     LIMIT 10
     `,
     [checkoutId],

@@ -3,6 +3,8 @@ import { adminManualChargesRouter } from "./adminManualChargesRoutes.js";
 
 import { authMiddleware } from "../config/jwt.js";
 import { requireRole } from "../middlewares/requireRole.js";
+import { requirePaidOwnerAccess } from "../middlewares/requirePaidOwnerAccess.js";
+import { requirePlanCreationLimit } from "../middlewares/requirePlanCreationLimit.js";
 import { validateRequest } from "../middlewares/validateRequest.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
@@ -47,6 +49,10 @@ import {
 
 import {
   listMyBillingPaymentsController,
+  listOwnerAvailablePlansController,
+  getOwnerPendingCheckoutController,
+  cancelOwnerPendingCheckoutController,
+  getOwnerCurrentSubscriptionController,
 } from "../controllers/ownerBillingController.js";
 
 import {
@@ -225,6 +231,7 @@ router.post(
   "/uploads/image",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   imageUpload.single("image"),
   uploadImageController,
 );
@@ -233,6 +240,7 @@ router.post(
   "/uploads/video",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   videoUpload.single("video"),
   uploadVideoController,
 );
@@ -286,6 +294,12 @@ router.post(
 ========================= */
 
 router.get(
+  "/public/menu/id/:id",
+  validateRequest({ params: uuidParamSchema }),
+  asyncHandler((req, res) => publicMenuController.showById(req, res)),
+);
+
+router.get(
   "/public/menu/:slug",
   validateRequest({
     params: slugParamSchema,
@@ -325,6 +339,34 @@ router.use(
 /* =========================
    ASAAS CHECKOUT - RESTAURANT OWNER
 ========================= */
+
+router.get(
+  "/billing/available-plans",
+  authMiddleware,
+  requireRole("RESTAURANT_OWNER"),
+  asyncHandler(listOwnerAvailablePlansController),
+);
+
+router.get(
+  "/billing/my-subscription",
+  authMiddleware,
+  requireRole("RESTAURANT_OWNER"),
+  asyncHandler(getOwnerCurrentSubscriptionController),
+);
+
+router.get(
+  "/billing/pending-checkout",
+  authMiddleware,
+  requireRole("RESTAURANT_OWNER"),
+  asyncHandler(getOwnerPendingCheckoutController),
+);
+
+router.post(
+  "/billing/pending-checkout/cancel",
+  authMiddleware,
+  requireRole("RESTAURANT_OWNER"),
+  asyncHandler(cancelOwnerPendingCheckoutController),
+);
 
 router.post(
   "/billing/checkout",
@@ -527,6 +569,7 @@ router.post(
   "/restaurants",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePlanCreationLimit("restaurant"),
   validateRequest({
     body: createRestaurantBodySchema,
   }),
@@ -567,7 +610,7 @@ router.patch(
 router.delete(
   "/restaurants/:id",
   authMiddleware,
-  requireRole("MASTER"),
+  requireRole("MASTER", "RESTAURANT_OWNER"),
   validateRequest({
     params: uuidParamSchema,
   }),
@@ -736,6 +779,8 @@ router.post(
   "/categories",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
+  requirePlanCreationLimit("category"),
   validateRequest({
     body: createCategoryBodySchema,
   }),
@@ -746,6 +791,7 @@ router.get(
   "/categories",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     query: optionalRestaurantIdQuerySchema,
   }),
@@ -756,6 +802,7 @@ router.get(
   "/categories/:id",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
   }),
@@ -766,6 +813,7 @@ router.patch(
   "/categories/:id",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
     body: updateCategoryBodySchema,
@@ -777,6 +825,7 @@ router.patch(
   "/categories/:id/activate",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
   }),
@@ -787,6 +836,7 @@ router.patch(
   "/categories/:id/disable",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
   }),
@@ -797,6 +847,7 @@ router.delete(
   "/categories/:id",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
   }),
@@ -811,6 +862,8 @@ router.post(
   "/products",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
+  requirePlanCreationLimit("product"),
   validateRequest({
     body: createProductBodySchema,
   }),
@@ -821,6 +874,7 @@ router.get(
   "/products",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     query: listProductsQuerySchema,
   }),
@@ -831,6 +885,7 @@ router.get(
   "/products/:id",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
   }),
@@ -841,6 +896,7 @@ router.patch(
   "/products/:id",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
     body: updateProductBodySchema,
@@ -852,6 +908,7 @@ router.patch(
   "/products/:id/activate",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
   }),
@@ -862,6 +919,7 @@ router.patch(
   "/products/:id/disable",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
   }),
@@ -872,6 +930,7 @@ router.delete(
   "/products/:id",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
   }),
@@ -886,6 +945,7 @@ router.post(
   "/banners",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     body: createBannerBodySchema,
   }),
@@ -896,6 +956,7 @@ router.get(
   "/banners",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     query: optionalRestaurantIdQuerySchema,
   }),
@@ -906,6 +967,7 @@ router.get(
   "/banners/:id",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
   }),
@@ -916,6 +978,7 @@ router.patch(
   "/banners/:id",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
     body: updateBannerBodySchema,
@@ -927,6 +990,7 @@ router.patch(
   "/banners/:id/activate",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
   }),
@@ -937,6 +1001,7 @@ router.patch(
   "/banners/:id/disable",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
   }),
@@ -947,6 +1012,7 @@ router.delete(
   "/banners/:id",
   authMiddleware,
   requireRole("MASTER", "RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     params: uuidParamSchema,
   }),
@@ -961,6 +1027,7 @@ router.get(
   "/dashboard",
   authMiddleware,
   requireRole("RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     query: restaurantIdQuerySchema,
   }),
@@ -971,6 +1038,7 @@ router.get(
   "/dashboard/recent-products",
   authMiddleware,
   requireRole("RESTAURANT_OWNER"),
+  requirePaidOwnerAccess,
   validateRequest({
     query: restaurantIdQuerySchema,
   }),
