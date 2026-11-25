@@ -1,4 +1,6 @@
 import { pool } from "../../database/database.js";
+import { getAsaasBillingBaseUrl } from "./asaasBillingGatewayConfig.js";
+import { assertAsaasBillingSandboxWriteContext } from "./asaasBillingExecutionGuard.js";
 import {
   previewAsaasBillingPause,
   type PausePreview,
@@ -9,15 +11,16 @@ import { reconcileFutureInvoicesAfterPause } from "./asaasFutureInvoiceCleanupSe
 /**
  * ETAPA 4 - Orquestrador isolado de suspensao/reativacao.
  *
- * PROTECOES TEMPORARIAS DE DESENVOLVIMENTO:
- * - Somente PostgreSQL LOCAL: serviu_access_test ou uma assinatura explicitamente autorizada em serviu_dev;
- * - Somente Asaas Sandbox;
- * - Flag separada ASAAS_BILLING_PAUSE_MUTATIONS_ENABLED=true;
+ * PROTECOES TEMPORARIAS DE HOMOLOGACAO:
+ * - Somente Asaas Sandbox, sempre com flag explicita;
+ * - Testes locais isolados mantidos;
+ * - Piloto remoto opcional permite apenas uma assinatura e um banco identificado;
+ * - Producao continua bloqueada;
  * - Chamado pelo worker de suspensao e pelo servico de reavaliacao do webhook;
  * - Faturas pre-geradas so sao removidas apos INACTIVE confirmado,
  *   com auditoria por ID; nunca apaga faturas pagas ou bloqueios MASTER.
  *
- * O estado *_PENDING e gravado ANTES do PUT. Falhas de rede deixam
+ * O estado *_PENDING e gravado ANTES do PUT.Falhas de rede deixam
  * a operacao pendente, e a proxima chamada consulta o gateway antes
  * de qualquer tentativa de repeticao.
  */
@@ -71,7 +74,6 @@ export type BillingPauseTransitionResult = {
   nextDueDate?: string;
 };
 
-const BASE_URL = "https://api-sandbox.asaas.com/v3";
 const LOCK_NAMESPACE = 617302;
 const PAID = new Set(["CONFIRMED", "RECEIVED", "RECEIVED_IN_CASH"]);
 const SUB_ID = /^sub_[A-Za-z0-9]+$/;
@@ -109,8 +111,8 @@ async function requestAsaas<T>(
   body?: Record<string, unknown>,
 ): Promise<T> {
   const apiKey = process.env.ASAAS_API_KEY;
-  if (!apiKey) throw new Error("ASAAS_API_KEY nao configurada");
-  const response = await fetch(`${BASE_URL}${path}`, {
+  if (!apiKey) throw new Error("ASAAS_API_KEYnao configurada");
+  const response = await fetch(`${getAsaasBillingBaseUrl()}${path}`, {
     method,
     headers: {
       access_token: apiKey,
@@ -118,7 +120,7 @@ async function requestAsaas<T>(
       "Content-Type": "application/json",
       "User-Agent": "Serviu API",
     },
-    ...(body ? { body: JSON.stringify(body) } : {}),
+    ...(body ? { body: JSON.stringify(body) }: {}),
     signal: AbortSignal.timeout(15000),
   });
   if (!response.ok) throw new Error(`Asaas ${method} falhou: HTTP ${response.status}`);
@@ -130,34 +132,8 @@ async function getGateway(id: string): Promise<GatewaySubscription> {
 }
 
 async function assertIsolatedContext(client: PgClient, asaasSubscriptionId: string): Promise<void> {
-  if (process.env.ASAAS_ENV !== "sandbox" ||
-      process.env.ASAAS_BILLING_PAUSE_MUTATIONS_ENABLED !== "true") {
-    throw new Error("Suspensao exige Sandbox e flag explicita de testes");
-  }
-  if (!["localhost", "127.0.0.1", "::1"].includes(process.env.DB_HOST ?? "")) {
-    throw new Error("Suspensao exige PostgreSQL local");
-  }
-
   const db = await client.query<{ db: string }>("SELECT current_database() AS db");
-  const databaseName = db.rows[0]?.db;
-
-  // Banco clonado utilizado pelos testes automatizados anteriores.
-  if (databaseName === "serviu_access_test") {
-    return;
-  }
-
-  // Permitir serviu_dev SOMENTE para uma unica assinatura explicitamente
-  // autorizada, e apenas no Sandbox. Nenhuma dessas flags e ativada por padrao.
-  if (databaseName === "serviu_dev" &&
-      process.env.ASAAS_BILLING_PAUSE_ALLOW_DEV_DB === "true" &&
-      process.env.ASAAS_BILLING_PAUSE_ALLOWED_SUBSCRIPTION_ID === asaasSubscriptionId &&
-      /^sub_[A-Za-z0-9]+$/.test(asaasSubscriptionId)) {
-    return;
-  }
-
-  throw new Error(
-    "ABORTADO: escritas permitidas apenas em serviu_access_test ou para assinatura autorizada em serviu_dev (Sandbox)",
-  );
+  assertAsaasBillingSandboxWriteContext(db.rows[0]?.db, asaasSubscriptionId);
 }
 
 async function inTransaction<T>(client: PgClient, work: () => Promise<T>): Promise<T> {
@@ -185,7 +161,7 @@ async function readLockedOwner(
 ): Promise<{ subscription: LocalRow; restaurants: RestaurantRow[] } | null> {
   const owners = await client.query<{ id: string }>(`
     SELECT u.id FROM users u
-    JOIN subscriptions s ON s.owner_user_id = u.id
+    JOIN subscriptions s ON s.owner_user_id =u.id
     WHERE s.asaas_subscription_id = $1
     FOR UPDATE OF u
   `, [asaasSubscriptionId]);
@@ -238,17 +214,17 @@ async function reserveOperation(
   const operation = preview.action;
   return inTransaction(client, async () => {
     const locked = await readLockedOwner(client, id);
-    if (!locked || locked.subscription.id !== preview.localSubscriptionId ||
+    if (!locked || locked.subscription.id !==preview.localSubscriptionId ||
         locked.subscription.billing_pause_state !== preview.localState) return false;
 
     // Na suspensao, o proprio orquestrador prepara o bloqueio local
     // na MESMA transacao que reserva o evento PAUSE_PENDING.
-    // Nao depende de habilitar o enforcement legado em paralelo.
+    // Nao depende de habilitar o enforcementlegado em paralelo.
     if (operation === "PAUSE") {
       if (locked.subscription.billing_pause_state !== "RUNNING") return false;
       if (locked.subscription.status === "ACTIVE") {
         const consistent = locked.restaurants.every(r =>
-          (r.status === "ACTIVE" && r.admin_blocked_at === null && r.billing_blocked_at === null) ||
+          (r.status === "ACTIVE" && r.admin_blocked_at === null && r.billing_blocked_at ===null) ||
           (r.status === "BLOCKED" && r.admin_blocked_at !== null && r.billing_blocked_at === null)
         );
         if (!consistent) return false;
@@ -262,14 +238,14 @@ async function reserveOperation(
     if (operation === "RESUME" && (
       locked.subscription.status !== "OVERDUE" ||
       !locked.restaurants.every(validFinancialBlock) ||
-      locked.subscription.billing_pause_state !== "PAUSED" ||
+      locked.subscription.billing_pause_state!== "PAUSED" ||
       locked.subscription.billing_pause_payment_id !== preview.paymentId ||
       !preview.nextDueDate
     )) return false;
 
     const outstanding = await client.query(`
       SELECT id FROM asaas_billing_pause_events
-      WHERE subscription_id = $1 AND status = 'PENDING' FOR UPDATE
+      WHERE subscription_id = $1 AND status ='PENDING' FOR UPDATE
     `, [locked.subscription.id]);
     if (outstanding.rows.length !== 0) return false;
 
@@ -295,7 +271,7 @@ async function reserveOperation(
       for (const paymentId of futures) {
         await client.query(`
           INSERT INTO asaas_future_invoice_cleanup
-            (subscription_id, pause_event_id, asaas_payment_id, state)
+            (subscription_id, pause_event_id,asaas_payment_id, state)
           VALUES ($1, $2, $3, 'PLANNED')
         `, [locked.subscription.id, event.rows[0]!.id, paymentId]);
       }
@@ -343,7 +319,7 @@ async function readPending(client: PgClient, id: string): Promise<{
   local: LocalRow;
   event: PendingEvent;
 } | null> {
-  const entries = await client.query<LocalRow & PendingEvent>(`
+  const entries = await client.query<LocalRow& PendingEvent>(`
     SELECT s.id, s.owner_user_id, s.status, s.billing_pause_state,
            s.billing_pause_payment_id, s.billing_restart_due_date,
            s.monthly_price::float AS monthly_price, c.asaas_customer_id,
@@ -383,7 +359,7 @@ async function finishPending(
     const { subscription, restaurants } = locked;
     const expectedState = expected.operation === "PAUSE" ? "PAUSE_PENDING" : "RESUME_PENDING";
     if (subscription.billing_pause_state !== expectedState ||
-        subscription.billing_pause_payment_id !== expected.asaas_payment_id ||
+        subscription.billing_pause_payment_id!== expected.asaas_payment_id ||
         subscription.status !== "OVERDUE" ||
         (expected.operation === "RESUME" &&
          toDate(subscription.billing_restart_due_date) !== expected.requested_next_due_date)) {
@@ -431,7 +407,7 @@ async function finishPending(
 
     await client.query(`
       UPDATE asaas_billing_pause_events
-         SET status = 'APPLIED', updated_at = NOW()
+         SET status = 'APPLIED', updated_at =NOW()
        WHERE id = $1
     `, [expected.id]);
     return true;
@@ -455,7 +431,7 @@ async function reconcilePending(
   try {
     gateway = await getGateway(id);
   } catch (error) {
-    return result("REVIEW", `Nao foi possivel confirmar o Asaas: ${String(error)}`, {
+    return result("REVIEW", `Nao foi possivelconfirmar o Asaas: ${String(error)}`, {
       pending: true,
     });
   }
@@ -486,16 +462,16 @@ async function reconcilePending(
         return result("REVIEW", cleanup.reason, { pending: true });
       }
     } catch (error) {
-      return result("REVIEW", `Conciliacao de faturas falhou: ${String(error)}`, { pending: true });
+      return result("REVIEW", `Conciliacao defaturas falhou: ${String(error)}`, { pending:true });
     }
   }
   if (event.operation === "RESUME") {
     const payment = await requestAsaas<GatewayPayment>(
       "GET", `/payments/${encodeURIComponent(event.asaas_payment_id)}`,
     );
-    if (payment.id !== event.asaas_payment_id ||
+    if (payment.id !== event.asaas_payment_id||
         payment.subscription !== id ||
-        payment.customer !== gateway.customer ||
+        payment.customer !== gateway.customer||
         !sameMoney(payment.value, gateway.value) ||
         !PAID.has(payment.status)) {
       return result("REVIEW", "Pagamento de reativacao nao esta confirmado no Asaas", {
@@ -534,7 +510,7 @@ export async function executeAsaasBillingPauseTransition(
     await assertIsolatedContext(client, asaasSubscriptionId);
     if (options?.testToday !== undefined) {
       // Excecao EXCLUSIVA de homologacao: nunca usada por worker ou webhook.
-      // Nao habilita alteracao de relogio em ambientes remotos/producao.
+      // Nao habilita alteracao de relogio emambientes remotos/producao.
       const dbName = await client.query<{ name: string }>("SELECT current_database() AS name");
       const date = options.testToday;
       const parsed = new Date(`${date}T00:00:00.000Z`);
@@ -557,7 +533,7 @@ export async function executeAsaasBillingPauseTransition(
       SELECT pg_try_advisory_lock($1::integer, hashtext($2::text)) AS acquired
     `, [LOCK_NAMESPACE, asaasSubscriptionId]);
     if (!advisory.rows[0]?.acquired) {
-      return result("REVIEW", "Outra operacao desta assinatura esta acontecendo");
+      return result("REVIEW", "Outra operacaodesta assinatura esta acontecendo");
     }
     acquired = true;
 
@@ -565,7 +541,7 @@ export async function executeAsaasBillingPauseTransition(
       SELECT billing_pause_state FROM subscriptions WHERE asaas_subscription_id = $1
     `, [asaasSubscriptionId]);
     if (current.rows.length !== 1) return result("REVIEW", "Assinatura local nao encontrada");
-    if (["PAUSE_PENDING", "RESUME_PENDING"].includes(current.rows[0]!.billing_pause_state)) {
+    if (["PAUSE_PENDING", "RESUME_PENDING"].includes(current.rows[0]!.billing_pause_state)){
       return await reconcilePending(client, asaasSubscriptionId);
     }
 
@@ -586,7 +562,7 @@ export async function executeAsaasBillingPauseTransition(
 
     const reserved = await reserveOperation(client, asaasSubscriptionId, preview);
     if (!reserved) {
-      return result("REVIEW", "Banco nao esta pronto para a transicao; nenhuma escrita remota");
+      return result("REVIEW", "Banco nao estapronto para a transicao; nenhuma escrita remota");
     }
 
     // PUT em assinatura Sandbox. Cobrancas futuras so sao conciliadas
@@ -608,7 +584,7 @@ export async function executeAsaasBillingPauseTransition(
   } finally {
     if (acquired) {
       try {
-        const unlocked = await client.query<{ released: boolean }>(`
+        const unlocked = await client.query<{released: boolean }>(`
           SELECT pg_advisory_unlock($1::integer, hashtext($2::text)) AS released
         `, [LOCK_NAMESPACE, asaasSubscriptionId]);
         if (!unlocked.rows[0]?.released) discard = true;

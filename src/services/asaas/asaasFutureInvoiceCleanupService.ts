@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { getAsaasBillingBaseUrl } from "./asaasBillingGatewayConfig.js";
 
 /**
  * Cancela SOMENTE cobrancas pre-geradas que foram registradas ao iniciar
@@ -27,7 +28,6 @@ type GatewayPayment = {
 type Page = { data: GatewayPayment[]; hasMore?: boolean };
 export type CleanupOutcome = { done: boolean; reason: string; removed: number };
 
-const BASE = "https://api-sandbox.asaas.com/v3";
 const ID = /^pay_[A-Za-z0-9]+$/;
 const PAID = new Set(["CONFIRMED", "RECEIVED", "RECEIVED_IN_CASH"]);
 
@@ -51,7 +51,7 @@ async function gateway<T>(method: "GET" | "DELETE", path: string): Promise<T> {
   if (process.env.ASAAS_ENV !== "sandbox") throw new Error("Somente Sandbox");
   const key = process.env.ASAAS_API_KEY;
   if (!key) throw new Error("Chave Asaas ausente");
-  const response = await fetch(`${BASE}${path}`, {
+  const response = await fetch(`${getAsaasBillingBaseUrl()}${path}`, {
     method,
     headers: { access_token: key, Accept: "application/json", "User-Agent": "Serviu API" },
     signal: AbortSignal.timeout(15000),

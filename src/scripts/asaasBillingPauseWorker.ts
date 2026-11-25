@@ -1,5 +1,6 @@
 import { Pool } from "pg";
 import { pool } from "../database/database.js";
+import { assertAsaasBillingSandboxWriteContext } from "../services/asaas/asaasBillingExecutionGuard.js";
 import {
   previewAsaasBillingPause,
 } from "../services/asaas/asaasBillingPausePreviewService.js";
@@ -15,9 +16,10 @@ import {
  *   --apply
  *   ASAAS_BILLING_PAUSE_MUTATIONS_ENABLED=true
  *   ASAAS_ENV=sandbox
- *   PostgreSQL local e banco serviu_access_test OU serviu_dev autorizado
+ *   Banco local de testes OU piloto remoto explicitamente autorizado
  *   ASAAS_BILLING_PAUSE_ALLOWED_SUBSCRIPTION_ID=sub_... (uma assinatura)
- *   ASAAS_BILLING_PAUSE_ALLOW_DEV_DB=true para o serviu_dev
+ *   ASAAS_BILLING_PAUSE_ALLOW_DEV_DB=true para o serviu_dev local
+ *   Piloto remoto: REMOTE_SANDBOX_ENABLED=true e nome exato do banco
  *
  * Nada disso e ativado por padrao.
  */
@@ -66,23 +68,14 @@ async function ensureSafeEnvironment(): Promise<void> {
     );
   }
   if (apply) {
-    if (!["localhost", "127.0.0.1", "::1"].includes(process.env.DB_HOST ?? "")) {
-      throw new Error("Escritas exigem PostgreSQL local");
+    if (!allowedSubscriptionId) {
+      throw new Error("--apply exige ASAAS_BILLING_PAUSE_ALLOWED_SUBSCRIPTION_ID");
     }
     const db = await pool.query<{ name: string }>(
       "SELECT current_database() AS name",
     );
     connectedDatabase = db.rows[0]?.name ?? null;
-    if (connectedDatabase === "serviu_dev" &&
-        process.env.ASAAS_BILLING_PAUSE_ALLOW_DEV_DB !== "true") {
-      throw new Error("Escritas em serviu_dev exigem ASAAS_BILLING_PAUSE_ALLOW_DEV_DB=true");
-    }
-    if (connectedDatabase !== "serviu_access_test" && connectedDatabase !== "serviu_dev") {
-      throw new Error("Escritas proibidas neste banco");
-    }
-    if (!allowedSubscriptionId || !/^sub_[A-Za-z0-9]+$/.test(allowedSubscriptionId)) {
-      throw new Error("--apply exige ASAAS_BILLING_PAUSE_ALLOWED_SUBSCRIPTION_ID");
-    }
+    assertAsaasBillingSandboxWriteContext(connectedDatabase, allowedSubscriptionId);
   }
 }
 

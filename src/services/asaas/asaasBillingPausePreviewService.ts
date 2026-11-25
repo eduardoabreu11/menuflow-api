@@ -1,4 +1,5 @@
 import { pool } from "../../database/database.js";
+import { getAsaasBillingBaseUrl } from "./asaasBillingGatewayConfig.js";
 import {
   decideBillingPause,
   type BillingPauseDecision,
@@ -54,7 +55,6 @@ export type PausePreview = BillingPauseDecision & {
   applied: false;
 };
 
-const BASE_URL = "https://api-sandbox.asaas.com/v3";
 const ID_PATTERN = /^sub_[A-Za-z0-9]+$/;
 const PAYMENT_ID_PATTERN = /^pay_[A-Za-z0-9]+$/;
 
@@ -112,7 +112,7 @@ async function asaasGet<T>(path: string): Promise<T> {
   const apiKey = process.env.ASAAS_API_KEY;
   if (!apiKey) throw new Error("ASAAS_API_KEY não configurada");
 
-  const response = await fetch(`${BASE_URL}${path}`, {
+  const response = await fetch(`${getAsaasBillingBaseUrl()}${path}`, {
     method: "GET",
     headers: {
       access_token: apiKey,
