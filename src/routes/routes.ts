@@ -32,7 +32,6 @@ import { loginBodySchema } from "../validations/authValidation.js";
 
 import {
   uuidParamSchema,
-  slugParamSchema,
   restaurantIdQuerySchema,
   optionalRestaurantIdQuerySchema,
 } from "../validations/commonValidation.js";
@@ -299,13 +298,7 @@ router.get(
   asyncHandler((req, res) => publicMenuController.showById(req, res)),
 );
 
-router.get(
-  "/public/menu/:slug",
-  validateRequest({
-    params: slugParamSchema,
-  }),
-  asyncHandler((req, res) => publicMenuController.show(req, res)),
-);
+
 
 /* =========================
    ASAAS WEBHOOK

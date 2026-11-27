@@ -38,22 +38,5 @@ export class PublicMenuController {
     }
   }
 
-  async show(req: Request, res: Response) {
-    try {
-      const slug = String(req.params.slug);
 
-      const menu = await publicMenuService.findBySlug(slug);
-
-      return res.json(menu);
-    } catch (error) {
-      if (error instanceof AppError) {
-        throw error;
-      }
-
-      throw new AppError(
-        getErrorMessage(error, "Erro ao buscar cardápio público"),
-        getStatusCode(error),
-      );
-    }
-  }
 }

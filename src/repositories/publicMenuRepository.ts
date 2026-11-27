@@ -10,30 +10,7 @@ export class PublicMenuRepository {
     return result.rows[0];
   }
 
-  async findRestaurantBySlug(slug: string) {
-    const result = await pool.query(
-      `
-      SELECT
-        id,
-        name,
-        slug,
-        description,
-        logo_url,
-        whatsapp,
-        phone,
-        address,
-        opening_hours
-      FROM restaurants
-      WHERE lower(trim(slug)) = lower(trim($1))
-        AND status = 'ACTIVE'
-      ORDER BY created_at ASC, id ASC
-      LIMIT 1
-      `,
-      [slug],
-    );
 
-    return result.rows[0];
-  }
 
   async findActiveBannersByRestaurantId(
     restaurant_id: string,
