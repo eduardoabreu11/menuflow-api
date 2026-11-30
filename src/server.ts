@@ -8,6 +8,10 @@ import {
   startPublicRegistrationCleanup,
 } from "./cron/publicRegistrationCleanup.js";
 
+import {
+  startAsaasWebhookRecovery,
+} from "./cron/asaasWebhookRecovery.js";
+
 const port = process.env.PORT || 3333;
 
 app.listen(port, () => {
@@ -15,4 +19,5 @@ app.listen(port, () => {
 
   // Mantém a limpeza de cadastros não confirmados.
   startPublicRegistrationCleanup();
+  startAsaasWebhookRecovery();
 });

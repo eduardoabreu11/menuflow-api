@@ -127,7 +127,7 @@ export async function reconcileAsaasPaymentById(
   }
 
   if (
-    !["PENDING", "CONFIRMED", "RECEIVED"].includes(
+    !["CONFIRMED", "RECEIVED"].includes(
       payment.status,
     )
   ) {

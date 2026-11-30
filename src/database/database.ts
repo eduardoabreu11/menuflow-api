@@ -13,7 +13,8 @@ export const pool = new Pool({
 
 pool
   .connect()
-  .then(() => {
+  .then((client) => {
+    client.release();
     console.log("🟢 PostgreSQL conectado");
   })
   .catch((error) => {

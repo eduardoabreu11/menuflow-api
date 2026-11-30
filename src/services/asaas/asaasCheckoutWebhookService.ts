@@ -213,7 +213,84 @@ export async function processAsaasCheckoutWebhookService(
       [event.checkout.id],
     );
 
-    const session = sessionResult.rows[0];
+    let session = sessionResult.rows[0];
+
+    /*
+      Recuperar checkout criado no Asaas quando
+      a resposta original nao foi salva localmente.
+
+      Nunca sobrescrever um checkout ja vinculado.
+      A alteracao ocorre na transacao do webhook.
+    */
+    if (
+      !session &&
+      !duplicate &&
+      (
+        event.event === "CHECKOUT_CREATED" ||
+        event.event === "CHECKOUT_PAID"
+      )
+    ) {
+      const reference = event.checkout.externalReference;
+
+      if (
+        typeof reference === "string" &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reference)
+      ) {
+        const recovered = await client.query<{
+          id: string;
+          status: string;
+          asaas_customer_id: string | null;
+        }>(
+          `
+          UPDATE asaas_checkout_sessions
+          SET
+            asaas_checkout_id = $2,
+            updated_at = NOW()
+          WHERE id = $1::uuid
+            AND status = 'CREATING'
+            AND asaas_checkout_id IS NULL
+            AND NOT EXISTS (
+              SELECT 1
+              FROM asaas_checkout_sessions other
+              WHERE other.asaas_checkout_id = $2
+                AND other.id <> $1::uuid
+            )
+          RETURNING
+            id,
+            status,
+            asaas_customer_id
+          `,
+          [reference, event.checkout.id],
+        );
+
+        session = recovered.rows[0];
+
+        /*
+          Outra transacao pode ter registrado
+          exatamente o mesmo checkout primeiro.
+        */
+        if (!session) {
+          const concurrent = await client.query<{
+            id: string;
+            status: string;
+            asaas_customer_id: string | null;
+          }>(
+            `
+            SELECT
+              id,
+              status,
+              asaas_customer_id
+            FROM asaas_checkout_sessions
+            WHERE asaas_checkout_id = $1
+            FOR UPDATE
+            `,
+            [event.checkout.id],
+          );
+
+          session = concurrent.rows[0];
+        }
+      }
+    }
 
     if (!session) {
       pendingReconciliation = true;
@@ -222,14 +299,18 @@ export async function processAsaasCheckoutWebhookService(
       finalStatus = session.status;
       finalCustomerId = session.asaas_customer_id;
 
-      // O checkout pago precisa pertencer
-      // exatamente à sessão criada pelo Serviu.
+      // CHECKOUT_PAID exige uma referência exata. Nos demais
+      // eventos, se a referência estiver presente, ela também
+      // precisa coincidir com a sessão vinculada ao ID Asaas.
+      const eventReference = event.checkout.externalReference;
       if (
-        event.event === "CHECKOUT_PAID" &&
-        event.checkout.externalReference !== session.id
+        (event.event === "CHECKOUT_PAID" &&
+          eventReference !== session.id) ||
+        (eventReference != null &&
+          eventReference !== session.id)
       ) {
         throw new AppError(
-          "Checkout pago com referência divergente",
+          "Checkout com referência divergente",
           409,
         );
       }
@@ -330,7 +411,21 @@ export async function processAsaasCheckoutWebhookService(
      CONCILIACAO AUTOMATICA - SOMENTE SANDBOX
   ===================================================== */
 
+  const recoveryEnabled =
+    process.env.ASAAS_WEBHOOK_RECOVERY_ENABLED === "true";
+
   if (
+    recoveryEnabled &&
+    process.env.ASAAS_ENV === "sandbox" &&
+    event.event === "CHECKOUT_PAID" &&
+    sessionId &&
+    finalStatus === "PAID"
+  ) {
+    pendingReconciliation = true;
+  }
+
+  if (
+    !recoveryEnabled &&
     process.env.ASAAS_ENV === "sandbox" &&
     event.event === "CHECKOUT_PAID" &&
     sessionId &&

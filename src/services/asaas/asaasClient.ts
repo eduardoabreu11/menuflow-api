@@ -95,6 +95,7 @@ export async function asaasRequest<T>(
   const requestConfig: RequestInit = {
     method: options.method ?? "GET",
     headers: requestHeaders,
+    signal: AbortSignal.timeout(15000),
   };
 
   if (options.body !== undefined) {
@@ -150,8 +151,8 @@ export async function asaasRequest<T>(
     // O serviço de checkout pode registrar
     // essa tentativa como FAILED.
     if (
-      response.status >= 400 &&
-      response.status < 500
+      response.status === 400 ||
+      response.status === 422
     ) {
       throw new AsaasRejectedRequestError(
         message,

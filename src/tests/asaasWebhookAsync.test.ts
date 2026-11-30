@@ -1,0 +1,174 @@
+import type { Request, Response } from "express";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+
+// Testes unitarios: nenhuma conexao com PostgreSQL ou chamada ao Asaas.
+const mocks = vi.hoisted(() => ({
+  recordPayment: vi.fn(),
+  markPaymentProcessed: vi.fn(),
+  processCheckout: vi.fn(),
+  recordSubscription: vi.fn(),
+  reconcilePayment: vi.fn(),
+  syncRecurring: vi.fn(),
+  syncManualCharge: vi.fn(),
+  reviewAccess: vi.fn(),
+  poolQuery: vi.fn(),
+}));
+
+vi.mock("../database/database.js", () => ({
+  pool: { query: mocks.poolQuery },
+}));
+
+vi.mock("../config/asaas.js", () => ({
+  asaasConfig: { webhookToken: "token-unitario" },
+  ensureAsaasWebhookConfigured: () => undefined,
+}));
+
+vi.mock("../services/asaas/asaasPaymentWebhookInboxService.js", () => ({
+  recordAsaasPaymentWebhookInboxService: mocks.recordPayment,
+  markAsaasPaymentWebhookProcessed: mocks.markPaymentProcessed,
+}));
+
+vi.mock("../services/asaas/asaasCheckoutWebhookService.js", () => ({
+  processAsaasCheckoutWebhookService: mocks.processCheckout,
+}));
+
+vi.mock("../services/asaas/asaasSubscriptionWebhookService.js", () => ({
+  recordAsaasSubscriptionCreatedWebhookService: mocks.recordSubscription,
+}));
+
+vi.mock("../services/asaas/asaasCheckoutReconciliationService.js", () => ({
+  reconcileAsaasPaymentById: mocks.reconcilePayment,
+}));
+
+vi.mock("../services/asaas/asaasRecurringPaymentService.js", () => ({
+  syncAsaasRecurringPayment: mocks.syncRecurring,
+}));
+
+vi.mock("../services/asaas/asaasManualChargeSyncService.js", () => ({
+  syncAdminAsaasManualChargeById: mocks.syncManualCharge,
+}));
+
+vi.mock("../services/asaas/asaasPaymentAccessReviewService.js", () => ({
+  reviewAsaasAccessAfterPayment: mocks.reviewAccess,
+}));
+
+import { handleAsaasWebhook } from "../controllers/asaasWebhookController.js";
+
+function requestForPayment(token = "token-unitario"): Request {
+  return {
+    header: (name: string) =>
+      name === "asaas-access-token" ? token : undefined,
+    body: {
+      id: "evt_teste_1",
+      event: "PAYMENT_OVERDUE",
+      payment: {
+        id: "pay_teste_1",
+        subscription: "sub_teste_1",
+      },
+    },
+  } as unknown as Request;
+}
+
+function responseMock() {
+  const status = vi.fn();
+  const json = vi.fn();
+  const res = { status, json } as unknown as Response;
+  status.mockReturnValue(res);
+  json.mockReturnValue(res);
+  return { res, status, json };
+}
+
+describe("Webhook financeiro Asaas - fluxo assincrono", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.stubEnv("ASAAS_ENV", "sandbox");
+    vi.stubEnv("ASAAS_WEBHOOK_RECOVERY_ENABLED", "true");
+
+    mocks.recordPayment.mockResolvedValue({
+      eventId: "evt_teste_1",
+      eventName: "PAYMENT_OVERDUE",
+      paymentId: "pay_teste_1",
+      subscriptionId: "sub_teste_1",
+      alreadyProcessed: false,
+      duplicate: false,
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("responde 200 depois do registro sem chamar conciliacao ou API Asaas", async () => {
+    const req = requestForPayment();
+    const { res, status, json } = responseMock();
+
+    await handleAsaasWebhook(req, res);
+
+    expect(mocks.recordPayment).toHaveBeenCalledOnce();
+    expect(mocks.recordPayment).toHaveBeenCalledWith(req.body, "token-unitario");
+    expect(status).toHaveBeenCalledWith(200);
+    expect(json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        received: true,
+        event: "PAYMENT_OVERDUE",
+        processed: false,
+        pending_reconciliation: true,
+      }),
+    );
+    expect(mocks.poolQuery).not.toHaveBeenCalled();
+    expect(mocks.reconcilePayment).not.toHaveBeenCalled();
+    expect(mocks.syncRecurring).not.toHaveBeenCalled();
+    expect(mocks.syncManualCharge).not.toHaveBeenCalled();
+  });
+
+  it("responde ao evento ja processado sem processar novamente", async () => {
+    mocks.recordPayment.mockResolvedValueOnce({
+      eventId: "evt_teste_1",
+      eventName: "PAYMENT_OVERDUE",
+      paymentId: "pay_teste_1",
+      subscriptionId: "sub_teste_1",
+      alreadyProcessed: true,
+      duplicate: true,
+    });
+    const { res, status, json } = responseMock();
+
+    await handleAsaasWebhook(requestForPayment(), res);
+
+    expect(status).toHaveBeenCalledWith(200);
+    expect(json).toHaveBeenCalledWith(
+      expect.objectContaining({ received: true, duplicate: true }),
+    );
+    expect(mocks.reconcilePayment).not.toHaveBeenCalled();
+    expect(mocks.syncRecurring).not.toHaveBeenCalled();
+  });
+
+  it("mantem a conciliacao tradicional quando a flag esta desativada", async () => {
+    vi.stubEnv("ASAAS_WEBHOOK_RECOVERY_ENABLED", "false");
+    mocks.reconcilePayment.mockResolvedValue({ linked: true });
+    mocks.syncRecurring.mockResolvedValue({
+      handled: true,
+      processed: true,
+      status: "OVERDUE",
+      paymentId: "pagamento-local-teste",
+    });
+    const { res, status } = responseMock();
+
+    await handleAsaasWebhook(requestForPayment(), res);
+
+    expect(mocks.reconcilePayment).toHaveBeenCalledWith("pay_teste_1");
+    expect(mocks.syncRecurring).toHaveBeenCalledWith(
+      "pay_teste_1",
+      "evt_teste_1",
+    );
+    expect(status).toHaveBeenCalledWith(200);
+  });
+
+  it("recusa um token de webhook incorreto antes de registrar evento", async () => {
+    const { res } = responseMock();
+
+    await expect(
+      handleAsaasWebhook(requestForPayment("errado"), res),
+    ).rejects.toThrow();
+    expect(mocks.recordPayment).not.toHaveBeenCalled();
+  });
+});

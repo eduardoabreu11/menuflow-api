@@ -268,27 +268,20 @@ export async function reserveAsaasCheckoutSession(
       }
 
       /* =============================================
-         CHECKOUT LOCALMENTE EXPIRADO
+         PENDING COM PRAZO LOCAL ENCERRADO
 
-         Marca o registro antigo como EXPIRED
-         para impedir sua reutilização local.
+         O relógio local não comprova que o checkout
+         já expirou no Asaas. O POST /checkouts pode
+         ter sido concluído depois da reserva local.
 
-         Um eventual evento tardio do Asaas
-         ainda deverá passar pela conciliação.
+         Não liberar uma segunda contratação até
+         receber CHECKOUT_EXPIRED/CANCELED ou até
+         uma conciliação externa verificável.
       ============================================= */
-
-      await client.query(
-        `
-        UPDATE asaas_checkout_sessions
-
-        SET
-          status = 'EXPIRED',
-          updated_at = NOW()
-
-        WHERE id = $1
-          AND status = 'PENDING'
-        `,
-        [existing.id],
+      throw new AppError(
+        "O checkout anterior atingiu o prazo local. " +
+          "Aguardando confirmação do Asaas antes de nova tentativa.",
+        409,
       );
     }
 
@@ -362,11 +355,26 @@ export async function markAsaasCheckoutCreated(
 
       SET
         asaas_checkout_id = $2,
-        status = 'PENDING',
+        status = CASE
+          WHEN status = 'CREATING' THEN 'PENDING'
+          ELSE status
+        END,
         updated_at = NOW()
 
       WHERE id = $1
-        AND status = 'CREATING'
+        AND (
+          (
+            status = 'CREATING'
+            AND (
+              asaas_checkout_id IS NULL
+              OR asaas_checkout_id = $2
+            )
+          )
+          OR (
+            asaas_checkout_id = $2
+            AND status IN ('PENDING', 'PAID')
+          )
+        )
 
       RETURNING ${checkoutColumns}
       `,

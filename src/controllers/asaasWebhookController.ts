@@ -152,6 +152,21 @@ export async function handleAsaasWebhook(
        COBRANÇAS AVULSAS DO ADMINISTRADOR
     ================================================= */
 
+    // SERVIU_ASYNC_PAYMENT_WEBHOOK
+    // O evento ja foi armazenado na inbox.
+    // A conciliacao sera feita pela rotina de recuperacao.
+    if (
+      process.env.ASAAS_ENV === "sandbox" &&
+      process.env.ASAAS_WEBHOOK_RECOVERY_ENABLED === "true"
+    ) {
+      return res.status(200).json({
+        received: true,
+        event: receipt.eventName,
+        processed: false,
+        pending_reconciliation: true,
+      });
+    }
+
     if (
       !receipt.subscriptionId &&
       process.env.ASAAS_ENV === "sandbox"
