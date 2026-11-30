@@ -1,3 +1,4 @@
+import { scheduleAsaasCheckoutFastReconciliation } from "../services/asaas/asaasCheckoutFastReconciliationService.js";
 
 import { timingSafeEqual } from "node:crypto";
 import type { Request, Response } from "express";
@@ -151,6 +152,21 @@ export async function handleAsaasWebhook(
     /* =================================================
        COBRANÇAS AVULSAS DO ADMINISTRADOR
     ================================================= */
+
+    // Caso PAYMENT_CREATED chegue depois de CHECKOUT_PAID,
+    // repetir a tentativa sem aguardar o proximo cron.
+    if (
+      process.env.ASAAS_ENV === "sandbox" &&
+      process.env.ASAAS_WEBHOOK_RECOVERY_ENABLED === "true" &&
+      receipt.eventName === "PAYMENT_CREATED" &&
+      typeof req.body?.payment?.checkoutSession === "string"
+    ) {
+      scheduleAsaasCheckoutFastReconciliation({
+        type: "PAYMENT_CREATED",
+        checkoutId: req.body.payment.checkoutSession,
+        paymentId: receipt.paymentId,
+      });
+    }
 
     // SERVIU_ASYNC_PAYMENT_WEBHOOK
     // O evento ja foi armazenado na inbox.

@@ -1,3 +1,4 @@
+import { scheduleAsaasCheckoutFastReconciliation } from "./asaasCheckoutFastReconciliationService.js";
 
 import { timingSafeEqual } from "node:crypto";
 
@@ -422,6 +423,12 @@ export async function processAsaasCheckoutWebhookService(
     finalStatus === "PAID"
   ) {
     pendingReconciliation = true;
+    // O webhook ja foi confirmado e persistido. Tentar agora,
+    // sem aguardar o cron, mantendo a recuperacao como fallback.
+    scheduleAsaasCheckoutFastReconciliation({
+      type: "CHECKOUT_PAID",
+      checkoutId: event.checkout.id,
+    });
   }
 
   if (
