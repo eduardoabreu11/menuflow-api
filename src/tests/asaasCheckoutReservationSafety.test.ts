@@ -39,6 +39,9 @@ describe("Reserva de checkout sem duplicidade", () => {
       if (sql.includes("FROM users")) return { rows: [{ id: inputs.ownerUserId }], rowCount: 1 };
       if (sql.includes("FROM restaurants")) return { rows: [{ id: inputs.restaurantId }], rowCount: 1 };
       if (sql.includes("FROM subscriptions")) return { rows: [], rowCount: 0 };
+      if (sql.includes("FROM asaas_checkout_sessions") && sql.includes("status = 'PAID'") && sql.includes("subscription_id IS NULL")) {
+        return { rows: [], rowCount: 0 };
+      }
       if (sql.includes("FROM asaas_checkout_sessions") && sql.includes("FOR UPDATE")) {
         return { rows: [expiredPending], rowCount: 1 };
       }
@@ -48,6 +51,23 @@ describe("Reserva de checkout sem duplicidade", () => {
       throw new Error(`SQL inesperado: ${sql}`);
     });
     mocks.connect.mockResolvedValue({ query: mocks.query, release: mocks.release });
+  });
+
+  it("impede outro checkout quando existe PAID sem assinatura local", async () => {
+    const original = mocks.query.getMockImplementation();
+    mocks.query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes("FROM asaas_checkout_sessions") &&
+          sql.includes("status = 'PAID'") &&
+          sql.includes("subscription_id IS NULL")) {
+        return { rows: [{ id: "checkout_pago" }], rowCount: 1 };
+      }
+      return original?.(sql, values);
+    });
+
+    await expect(reserveAsaasCheckoutSession(inputs)).rejects.toMatchObject({ statusCode: 409 });
+    expect(mocks.query.mock.calls.some(([sql]) =>
+      String(sql).includes("INSERT INTO asaas_checkout_sessions"),
+    )).toBe(false);
   });
 
   it("nao libera novo POST apenas porque PENDING expirou localmente", async () => {

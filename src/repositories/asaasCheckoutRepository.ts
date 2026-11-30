@@ -161,6 +161,32 @@ export async function reserveAsaasCheckoutSession(
     }
 
     /* =================================================
+       3.1. BLOQUEAR NOVO CHECKOUT APÓS PAGAMENTO
+
+       CHECKOUT_PAID pode chegar antes da criação da
+       assinatura local. Nesse período, a conta não pode
+       gerar outra compra só porque não há assinatura ainda.
+    ================================================= */
+    const paidUnlinked = await client.query(
+      `
+      SELECT id
+      FROM asaas_checkout_sessions
+      WHERE owner_user_id = $1
+        AND status = 'PAID'
+        AND subscription_id IS NULL
+      LIMIT 1
+      `,
+      [data.ownerUserId],
+    );
+
+    if (paidUnlinked.rowCount !== 0) {
+      throw new AppError(
+        "Pagamento confirmado. Aguardando ativação da assinatura.",
+        409,
+      );
+    }
+
+    /* =================================================
        4. PROCURAR CHECKOUT PENDENTE DO PROPRIETÁRIO
 
        A busca é pelo proprietário, não apenas
