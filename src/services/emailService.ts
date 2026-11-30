@@ -1,10 +1,11 @@
-﻿import { Resend } from "resend";
+import { Resend } from "resend";
 
 type SendEmailData = {
   to: string;
   subject: string;
   message: string;
   html?: string;
+  idempotencyKey?: string;
 };
 
 type EmailPayload = {
@@ -82,7 +83,11 @@ export async function sendEmailService(data: SendEmailData) {
       `${testHtmlPrefix}${data.html}`;
   }
 
-  const result = await resend.emails.send(emailPayload);
+  const result = data.idempotencyKey
+    ? await resend.emails.send(emailPayload, {
+        idempotencyKey: data.idempotencyKey,
+      })
+    : await resend.emails.send(emailPayload);
 
   if (result.error) {
     throw new Error(

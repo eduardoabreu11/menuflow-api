@@ -4,6 +4,8 @@ import "./database/database.js";
 
 import { app } from "./app.js";
 
+import { startBillingReceiptEmails } from "./cron/billingReceiptEmails.js";
+
 import {
   startPublicRegistrationCleanup,
 } from "./cron/publicRegistrationCleanup.js";
@@ -20,4 +22,5 @@ app.listen(port, () => {
   // Mantém a limpeza de cadastros não confirmados.
   startPublicRegistrationCleanup();
   startAsaasWebhookRecovery();
+  startBillingReceiptEmails();
 });
