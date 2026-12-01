@@ -56,7 +56,7 @@ export type PausePreview = BillingPauseDecision & {
 };
 
 const ID_PATTERN = /^sub_[A-Za-z0-9]+$/;
-const PAYMENT_ID_PATTERN = /^pay_[A-Za-z0-9]+$/;
+const PAYMENT_ID_PATTERN = /^pay_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*$/;
 
 function review(
   asaasSubscriptionId: string,
