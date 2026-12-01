@@ -307,10 +307,21 @@ async function startBillingAccessWorker(): Promise<void> {
     return;
   }
 
-  if (process.env.ASAAS_ENV !== "sandbox") {
-    throw new Error("Worker financeiro permitido somente no Sandbox");
-  }
-  console.log("[ASAAS BILLING] Worker iniciado no Sandbox");
+  const asaasEnv = process.env.ASAAS_ENV;
+
+if (asaasEnv !== "sandbox" && asaasEnv !== "production") {
+  throw new Error("Ambiente Asaas invalido para worker financeiro");
+}
+
+if (
+  asaasEnv === "production" &&
+  process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT === "true"
+) {
+  throw new Error(
+    "Aplicacao financeira em Production ainda nao autorizada",
+  );
+}
+  console.log(`[ASAAS BILLING] Worker iniciado em ${process.env.ASAAS_ENV}`);
   console.log(
     "[ASAAS BILLING] Enforcement:",
     process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT === "true"

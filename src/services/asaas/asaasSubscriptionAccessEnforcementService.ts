@@ -115,11 +115,20 @@ function evaluationsMatch(
 export async function enforceAsaasSubscriptionAccess(
   asaasSubscriptionId: string,
 ): Promise<EnforcementResult> {
-  if (process.env.ASAAS_ENV !== "sandbox") {
-    throw new Error(
-      "Controle automático permitido somente no Sandbox",
-    );
-  }
+  const asaasEnv = process.env.ASAAS_ENV;
+
+if (asaasEnv !== "sandbox" && asaasEnv !== "production") {
+  throw new Error("Ambiente Asaas invalido para controle financeiro");
+}
+
+if (
+  asaasEnv === "production" &&
+  process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT === "true"
+) {
+  throw new Error(
+    "Aplicacao financeira em Production ainda nao autorizada",
+  );
+}
 
   // Primeira avaliação (também atende ao modo simulação).
   const evaluation = await reconcileAsaasSubscriptionAccess(

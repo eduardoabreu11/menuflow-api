@@ -1,3 +1,4 @@
+import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 
 import { pool } from "../../database/database.js";
 
@@ -64,8 +65,7 @@ export type AccessResult = {
    CONFIGURAÇÕES
 ===================================================== */
 
-const BASE_URL =
-  "https://api-sandbox.asaas.com/v3";
+
 
 const PAID_STATUSES = new Set([
   "CONFIRMED",
@@ -196,7 +196,7 @@ async function asaasGet<T>(
   path: string,
 ): Promise<T> {
   if (
-    process.env.ASAAS_ENV !== "sandbox"
+    !["sandbox", "production"].includes(process.env.ASAAS_ENV ?? "")
   ) {
     throw new Error(
       "Consulta de acesso permitida somente no Sandbox",
@@ -213,7 +213,7 @@ async function asaasGet<T>(
   }
 
   const response = await fetch(
-    `${BASE_URL}${path}`,
+    `${getAsaasAccessBaseUrl()}${path}`,
     {
       method: "GET",
       headers: {
@@ -557,7 +557,7 @@ export async function reconcileAsaasSubscriptionAccess(
   }
 
   if (
-    process.env.ASAAS_ENV !== "sandbox"
+    !["sandbox", "production"].includes(process.env.ASAAS_ENV ?? "")
   ) {
     throw new Error(
       "Controle de acesso permitido somente no Sandbox",
