@@ -10,6 +10,7 @@ import {
 
 const INTERVAL_MS = 5 * 60 * 1000;
 const BATCH_SIZE = 10;
+const once = process.argv.includes("--once");
 
 type SubscriptionCandidate = {
   id: string;
@@ -100,7 +101,7 @@ async function findSubscriptionCandidates(
    EXECUTAR VERIFICAÇÃO FINANCEIRA
 ===================================================== */
 
-async function runBillingAccessCheck(): Promise<void> {
+async function runBillingAccessCheck(): Promise<WorkerResult | null> {
   /* =====================================================
      EVITAR EXECUÇÕES SOBREPOSTAS
   ===================================================== */
@@ -110,7 +111,7 @@ async function runBillingAccessCheck(): Promise<void> {
       "[ASAAS BILLING] Verificação anterior ainda em andamento",
     );
 
-    return;
+    return null;
   }
 
   running = true;
@@ -140,7 +141,8 @@ async function runBillingAccessCheck(): Promise<void> {
 
     if (
       candidates.length === 0 &&
-      lastSubscriptionId !== null
+      lastSubscriptionId !== null &&
+      !once
     ) {
       lastSubscriptionId = null;
 
@@ -153,7 +155,7 @@ async function runBillingAccessCheck(): Promise<void> {
         "[ASAAS BILLING] Nenhuma assinatura elegível",
       );
 
-      return;
+      return summary;
     }
 
     /* =================================================
@@ -230,6 +232,7 @@ async function runBillingAccessCheck(): Promise<void> {
       summary,
     );
   } catch (error) {
+    summary.errors++;
     console.error(
       "[ASAAS BILLING] Erro geral:",
       error,
@@ -237,6 +240,7 @@ async function runBillingAccessCheck(): Promise<void> {
   } finally {
     running = false;
   }
+  return summary;
 }
 
 /* =====================================================
@@ -255,34 +259,68 @@ const workerEnabled =
   process.env.ASAAS_BILLING_ACCESS_WORKER_ENABLED ===
   "true";
 
-if (!workerEnabled) {
-  console.log(
-    "[ASAAS BILLING] Worker desativado",
-  );
-} else {
-  if (process.env.ASAAS_ENV !== "sandbox") {
-    throw new Error(
-      "Worker financeiro permitido somente no Sandbox",
-    );
+async function startBillingAccessWorker(): Promise<void> {
+  if (!workerEnabled && !once) {
+    console.log("[ASAAS BILLING] Worker desativado");
+    return;
   }
 
-  console.log(
-    "[ASAAS BILLING] Worker iniciado no Sandbox",
-  );
+  if (once) {
+    try {
+      if (
+        process.env.ASAAS_ENV !== "sandbox" ||
+        process.env.DB_NAME !== "serviu_dev" ||
+        !["localhost", "127.0.0.1", "::1"].includes(process.env.DB_HOST ?? "")
+      ) {
+        throw new Error("--once so permite Sandbox com banco serviu_dev local");
+      }
+      if (
+        process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT === "true" ||
+        process.argv.includes("--apply")
+      ) {
+        throw new Error("--once exige simulacao; bloqueios e --apply proibidos");
+      }
 
+      console.log("[ASAAS BILLING] --once: simulacao local, sem alteracoes");
+      let checked = 0;
+      let errors = 0;
+      let batches = 0;
+      let result: WorkerResult | null;
+      do {
+        result = await runBillingAccessCheck();
+        if (!result) throw new Error("Execucao concorrente detectada");
+        checked += result.examined;
+        errors += result.errors;
+        batches++;
+        if (batches > 1000) throw new Error("Limite de lotes atingido");
+      } while (result.examined === BATCH_SIZE && result.errors === 0);
+      console.log("[ASAAS BILLING] --once finalizado:", {
+        examined: checked,
+        errors,
+        batches,
+        applied: false,
+      });
+      if (errors > 0) process.exitCode = 1;
+    } finally {
+      await pool.end();
+    }
+    return;
+  }
+
+  if (process.env.ASAAS_ENV !== "sandbox") {
+    throw new Error("Worker financeiro permitido somente no Sandbox");
+  }
+  console.log("[ASAAS BILLING] Worker iniciado no Sandbox");
   console.log(
     "[ASAAS BILLING] Enforcement:",
-    process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT ===
-      "true"
+    process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT === "true"
       ? "ATIVO"
-      : "SIMULAÇÃO",
+      : "SIMULACAO",
   );
-
-  // Primeira verificação ao iniciar.
   await runBillingAccessCheck();
-
-  // Próximas verificações a cada 5 minutos.
   setInterval(() => {
     void runBillingAccessCheck();
   }, INTERVAL_MS);
 }
+
+await startBillingAccessWorker();
