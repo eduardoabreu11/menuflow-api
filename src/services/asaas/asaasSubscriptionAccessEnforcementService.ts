@@ -101,7 +101,7 @@ function evaluationsMatch(
  * O bloqueio do MASTER (admin_blocked_at) nunca é removido aqui.
  *
  * Segurança:
- * - Sandbox apenas; aplicação desativada por padrão.
+ * - Sandbox preservado; Production exige flags distintas para bloqueio e reativação.
  * - Duas avaliações Asaas, nenhuma dentro de transação SQL.
  * - Advisory lock serializa avaliações desta assinatura.
  * - FOR UPDATE em users serializa com createRestaurant, que
@@ -130,21 +130,31 @@ if (
   );
 }
 
-  // Primeira avaliação (também atende ao modo simulação).
+  const productionOverdue =
+    asaasEnv === "production" &&
+    process.env.ASAAS_PRODUCTION_OVERDUE_ENFORCEMENT_ENABLED === "true" &&
+    process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT !== "true";
+  const productionReactivation =
+    asaasEnv === "production" &&
+    process.env.ASAAS_PRODUCTION_PAYMENT_REACTIVATION_ENABLED === "true" &&
+    process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT !== "true";
+
+  // Avaliacao remota somente GET; nenhuma escrita antes da segunda checagem.
   const evaluation = await reconcileAsaasSubscriptionAccess(
     asaasSubscriptionId,
   );
 
   const defaultResult = buildResult(evaluation);
 
-  if (!isApplicableDecision(evaluation)) {
-    return defaultResult;
-  }
+  if (!isApplicableDecision(evaluation)) return defaultResult;
 
-  // A flag deve permanecer falsa até os testes de integração.
-  if (
-    process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT !== "true"
-  ) {
+  // Production: permissoes independentes de bloqueio e reativacao.
+  // Sandbox: comportamento anterior mantido.
+  const canApply = asaasEnv === "production"
+    ? (evaluation.decision === "OVERDUE" ? productionOverdue : productionReactivation)
+    : process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT === "true";
+
+  if (!canApply) {
     return {
       ...defaultResult,
       reason: `${evaluation.reason} - aplicação desativada`,

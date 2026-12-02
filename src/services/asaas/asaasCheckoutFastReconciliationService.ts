@@ -1,3 +1,4 @@
+import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 import {
   reconcileAsaasPaymentById,
   reconcileStoredAsaasPayments,
@@ -12,7 +13,7 @@ type FastTrigger =
     };
 
 /**
- * Tentativa antecipada e opcional, exclusiva do Sandbox.
+ * Tentativa antecipada e opcional em ambiente Asaas validado.
  * A rotina duravel de recuperacao continua sendo o fallback.
  * Nao confia no webhook para ativar: a conciliacao consulta o Asaas
  * e valida a sessao PAID, assinatura ACTIVE e vinculos no banco.
@@ -21,7 +22,6 @@ export function scheduleAsaasCheckoutFastReconciliation(
   trigger: FastTrigger,
 ): boolean {
   if (
-    process.env.ASAAS_ENV !== "sandbox" ||
     process.env.ASAAS_CHECKOUT_FAST_RECONCILIATION_ENABLED !== "true" ||
     !trigger.checkoutId ||
     trigger.checkoutId.length > 150 ||
@@ -31,14 +31,9 @@ export function scheduleAsaasCheckoutFastReconciliation(
     return false;
   }
 
-  // A flag Sandbox sozinha nao basta se uma URL customizada
-  // apontar acidentalmente para o Asaas de producao.
+  // Nunca iniciar consultas com ambiente ou URL incompatíveis.
   try {
-    const baseUrl =
-      process.env.ASAAS_BASE_URL ?? "https://api-sandbox.asaas.com/v3";
-    if (new URL(baseUrl).origin !== "https://api-sandbox.asaas.com") {
-      return false;
-    }
+    getAsaasAccessBaseUrl();
   } catch {
     return false;
   }

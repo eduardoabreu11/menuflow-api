@@ -24,6 +24,7 @@ const checkoutId = "checkout_teste_12345678";
 describe("Descoberta de pagamentos Asaas", () => {
   beforeEach(() => {
     vi.stubEnv("ASAAS_ENV", "sandbox");
+    vi.stubEnv("ASAAS_BASE_URL", "https://api-sandbox.asaas.com/v3");
     requestMock.mockReset();
   });
 
@@ -97,12 +98,52 @@ describe("Descoberta de pagamentos Asaas", () => {
     ).rejects.toThrow("Resposta de listagem Asaas invalida");
   });
 
-  it("nao executa em producao", async () => {
+  it("permite Production com URL correta", async () => {
     vi.stubEnv("ASAAS_ENV", "production");
+    vi.stubEnv("ASAAS_BASE_URL", "https://api.asaas.com/v3");
+
+    requestMock.mockResolvedValueOnce({
+      data: [
+        { id: "pay_production_1", checkoutSession: checkoutId },
+      ],
+      hasMore: false,
+    });
+
+    const ids = await listAsaasCheckoutPaymentIds(checkoutId);
+
+    expect(ids).toEqual(["pay_production_1"]);
+    expect(requestMock).toHaveBeenCalledOnce();
+  });
+
+  it("recusa Production com URL Sandbox", async () => {
+    vi.stubEnv("ASAAS_ENV", "production");
+    vi.stubEnv("ASAAS_BASE_URL", "https://api-sandbox.asaas.com/v3");
 
     await expect(
       listAsaasCheckoutPaymentIds(checkoutId),
-    ).rejects.toThrow("apenas no Sandbox");
+    ).rejects.toThrow(/ASAAS_BASE_URL incompat.vel/);
+
+    expect(requestMock).not.toHaveBeenCalled();
+  });
+
+  it("recusa Sandbox com URL Production", async () => {
+    vi.stubEnv("ASAAS_ENV", "sandbox");
+    vi.stubEnv("ASAAS_BASE_URL", "https://api-sandbox.asaas.com/v3");
+    vi.stubEnv("ASAAS_BASE_URL", "https://api.asaas.com/v3");
+
+    await expect(
+      listAsaasCheckoutPaymentIds(checkoutId),
+    ).rejects.toThrow(/ASAAS_BASE_URL incompat.vel/);
+
+    expect(requestMock).not.toHaveBeenCalled();
+  });
+
+  it("recusa ambiente invalido", async () => {
+    vi.stubEnv("ASAAS_ENV", "invalid");
+
+    await expect(
+      listAsaasCheckoutPaymentIds(checkoutId),
+    ).rejects.toThrow("Ambiente Asaas invalido");
 
     expect(requestMock).not.toHaveBeenCalled();
   });

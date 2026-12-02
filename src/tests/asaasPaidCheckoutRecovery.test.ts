@@ -163,12 +163,25 @@ describe("Recuperacao de checkout pago Asaas", () => {
     expect(result.recovered).toBe(0);
   });
 
-  it("nao executa em producao", async () => {
+  it("recupera checkout em Production com URL correta", async () => {
     vi.stubEnv("ASAAS_ENV", "production");
+    vi.stubEnv("ASAAS_BASE_URL", "https://api.asaas.com/v3");
+
+    const result = await recoverPaidAsaasCheckouts();
+
+    expect(result.recovered).toBe(1);
+    expect(result.errors).toBe(0);
+    expect(mocks.reconcile).toHaveBeenCalled();
+    expect(mocks.sync).toHaveBeenCalled();
+  });
+
+  it("recusa Production apontando para Sandbox", async () => {
+    vi.stubEnv("ASAAS_ENV", "production");
+    vi.stubEnv("ASAAS_BASE_URL", "https://api-sandbox.asaas.com/v3");
 
     await expect(
       recoverPaidAsaasCheckouts(),
-    ).rejects.toThrow("somente no Sandbox");
+    ).rejects.toThrow(/ASAAS_BASE_URL incompat.vel/);
 
     expect(mocks.query).not.toHaveBeenCalled();
   });

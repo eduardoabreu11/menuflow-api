@@ -1,3 +1,4 @@
+import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 import { pool } from "../../database/database.js";
 import {
   asaasConfig,
@@ -35,12 +36,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export async function recoverPendingAsaasCheckoutWebhooks():
   Promise<CheckoutInboxRecoveryResult> {
-  if (
-    process.env.ASAAS_ENV !== "sandbox" ||
-    process.env.ASAAS_WEBHOOK_RECOVERY_ENABLED !== "true"
-  ) {
-    throw new Error("Recuperacao de checkout nao habilitada no Sandbox");
+  if (process.env.ASAAS_WEBHOOK_RECOVERY_ENABLED !== "true") {
+    throw new Error("Recuperacao desabilitada");
   }
+  getAsaasAccessBaseUrl();
 
   ensureAsaasWebhookConfigured();
 

@@ -105,9 +105,26 @@ describe("Recuperacao da inbox CHECKOUT_", () => {
     expect(mocks.query).not.toHaveBeenCalled();
   });
 
-  it("nao executa fora do sandbox", async () => {
+  it("recupera webhook em Production com URL correta", async () => {
     vi.stubEnv("ASAAS_ENV", "production");
-    await expect(recoverPendingAsaasCheckoutWebhooks()).rejects.toThrow();
+    vi.stubEnv("ASAAS_BASE_URL", "https://api.asaas.com/v3");
+
+    const result = await recoverPendingAsaasCheckoutWebhooks();
+
+    expect(result.examined).toBe(1);
+    expect(result.processed).toBe(1);
+    expect(result.errors).toBe(0);
+    expect(mocks.query).toHaveBeenCalled();
+  });
+
+  it("recusa Production com URL de Sandbox", async () => {
+    vi.stubEnv("ASAAS_ENV", "production");
+    vi.stubEnv("ASAAS_BASE_URL", "https://api-sandbox.asaas.com/v3");
+
+    await expect(
+      recoverPendingAsaasCheckoutWebhooks(),
+    ).rejects.toThrow();
+
     expect(mocks.query).not.toHaveBeenCalled();
   });
 });

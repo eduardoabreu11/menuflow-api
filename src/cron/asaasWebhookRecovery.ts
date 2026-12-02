@@ -1,3 +1,4 @@
+import { getAsaasAccessBaseUrl } from "../services/asaas/asaasAccessEnvironment.js";
 import { pool } from "../database/database.js";
 
 import {
@@ -119,7 +120,6 @@ export function startAsaasWebhookRecovery(): void {
   if (started) return;
 
   if (
-    process.env.ASAAS_ENV !== "sandbox" ||
     process.env.ASAAS_WEBHOOK_RECOVERY_ENABLED !== "true"
   ) {
     console.log(
@@ -128,6 +128,7 @@ export function startAsaasWebhookRecovery(): void {
     return;
   }
 
+  getAsaasAccessBaseUrl();
   started = true;
 
   void runRecovery();

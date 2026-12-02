@@ -1,3 +1,4 @@
+import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 
 import { pool } from "../../database/database.js";
 
@@ -53,24 +54,16 @@ function sameMoney(a: number, b: number) {
 }
 
 async function getAsaas<T>(path: string): Promise<T> {
-  if (process.env.ASAAS_ENV !== "sandbox") {
-    throw new Error(
-      "Conciliação automática liberada apenas no Sandbox",
-    );
-  }
+  const baseUrl = getAsaasAccessBaseUrl();
 
   const apiKey = process.env.ASAAS_API_KEY;
 
   if (!apiKey) {
-    throw new Error("ASAAS_API_KEY não configurada");
+    throw new Error("ASAAS_API_KEY nao configurada");
   }
 
-  const baseUrl =
-    process.env.ASAAS_BASE_URL ??
-    "https://api-sandbox.asaas.com/v3";
-
   const response = await fetch(
-    `${baseUrl.replace(/\/$/, "")}${path}`,
+    `${baseUrl}${path}`,
     {
       method: "GET",
       headers: {

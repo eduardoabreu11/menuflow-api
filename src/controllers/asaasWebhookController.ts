@@ -1,3 +1,4 @@
+import { getAsaasAccessBaseUrl } from "../services/asaas/asaasAccessEnvironment.js";
 import { scheduleAsaasCheckoutFastReconciliation } from "../services/asaas/asaasCheckoutFastReconciliationService.js";
 
 import { timingSafeEqual } from "node:crypto";
@@ -92,6 +93,7 @@ export async function handleAsaasWebhook(
   );
 
   validateWebhookToken(receivedToken);
+  getAsaasAccessBaseUrl();
 
   const event =
     typeof req.body?.event === "string"
@@ -305,14 +307,6 @@ export async function handleAsaasWebhook(
     ================================================= */
 
     if (receipt.subscriptionId) {
-      if (process.env.ASAAS_ENV !== "sandbox") {
-        return res.status(200).json({
-          received: true,
-          pending_reconciliation: true,
-          reason:
-            "Processamento recorrente não habilitado em produção",
-        });
-      }
 
       /* =============================================
          1. CONCILIAR ASSINATURA

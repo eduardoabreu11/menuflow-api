@@ -1,3 +1,4 @@
+import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 import { pool } from "../../database/database.js";
 
 import {
@@ -31,11 +32,7 @@ export type PaidCheckoutRecoveryResult = {
 export async function recoverPaidAsaasCheckouts():
   Promise<PaidCheckoutRecoveryResult> {
 
-  if (process.env.ASAAS_ENV !== "sandbox") {
-    throw new Error(
-      "Recuperacao de checkout permitida somente no Sandbox",
-    );
-  }
+  getAsaasAccessBaseUrl();
 
   const candidates = await pool.query<Candidate>(
     `

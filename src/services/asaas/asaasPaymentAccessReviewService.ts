@@ -28,12 +28,17 @@ type LinkedPayment = {
 export async function reviewAsaasAccessAfterPayment(
   localPaymentId: string,
 ): Promise<void> {
-  if (process.env.ASAAS_ENV !== "sandbox") return;
+  const productionReactivation =
+    process.env.ASAAS_ENV === "production" &&
+    process.env.ASAAS_PRODUCTION_PAYMENT_REACTIVATION_ENABLED === "true" &&
+    process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT !== "true";
+
+  if (process.env.ASAAS_ENV !== "sandbox" && !productionReactivation) return;
 
   const canEnforce =
-    process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT === "true";
+    process.env.ASAAS_BILLING_ACCESS_ENFORCEMENT === "true" || productionReactivation;
   const canTransition =
-    process.env.ASAAS_BILLING_PAUSE_MUTATIONS_ENABLED === "true";
+    process.env.ASAAS_ENV === "sandbox" && process.env.ASAAS_BILLING_PAUSE_MUTATIONS_ENABLED === "true";
 
   if (!canEnforce && !canTransition) return;
 

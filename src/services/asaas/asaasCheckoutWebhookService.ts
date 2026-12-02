@@ -1,3 +1,4 @@
+import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 import { scheduleAsaasCheckoutFastReconciliation } from "./asaasCheckoutFastReconciliationService.js";
 
 import { timingSafeEqual } from "node:crypto";
@@ -152,6 +153,7 @@ export async function processAsaasCheckoutWebhookService(
   receivedToken: string | undefined,
 ) {
   validateWebhookToken(receivedToken);
+  getAsaasAccessBaseUrl();
 
   const event = parseCheckoutEvent(payload);
   const client = await pool.connect();
@@ -432,8 +434,7 @@ export async function processAsaasCheckoutWebhookService(
   }
 
   if (
-    !recoveryEnabled &&
-    process.env.ASAAS_ENV === "sandbox" &&
+    (!recoveryEnabled || process.env.ASAAS_ENV === "production") &&
     event.event === "CHECKOUT_PAID" &&
     sessionId &&
     finalStatus === "PAID"

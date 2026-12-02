@@ -1,3 +1,4 @@
+import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 
 import { pool } from "../../database/database.js";
 
@@ -148,11 +149,7 @@ export async function recoverPendingAsaasWebhooks():
      1. VALIDAR AMBIENTE
   ===================================================== */
 
-  if (process.env.ASAAS_ENV !== "sandbox") {
-    throw new Error(
-      "Recuperação habilitada somente no Sandbox",
-    );
-  }
+  getAsaasAccessBaseUrl();
 
   /* =====================================================
      2. LOCALIZAR EVENTOS PENDENTES
@@ -300,6 +297,10 @@ export async function recoverPendingAsaasWebhooks():
       ============================================= */
 
       if (manual) {
+        if (process.env.ASAAS_ENV === "production") {
+          result.deferred++;
+          continue;
+        }
         // Cobrança manual não pode ser recorrente.
         if (event.asaas_subscription_id) {
           result.deferred++;

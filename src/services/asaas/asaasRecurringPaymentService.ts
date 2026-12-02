@@ -1,3 +1,4 @@
+import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 import { pool } from "../../database/database.js";
 
 type AsaasPayment = {
@@ -46,7 +47,7 @@ export type RecurringSyncResult = {
   status?: LocalStatus;
 };
 
-const sandboxBaseUrl = "https://api-sandbox.asaas.com/v3";
+
 
 /* =====================================================
    FUNÇÕES AUXILIARES
@@ -98,11 +99,7 @@ function paymentStatus(
 ===================================================== */
 
 async function asaasGet<T>(path: string): Promise<T> {
-  if (process.env.ASAAS_ENV !== "sandbox") {
-    throw new Error(
-      "Sincronização recorrente disponível somente no Sandbox",
-    );
-  }
+  const baseUrl = getAsaasAccessBaseUrl();
 
   const apiKey = process.env.ASAAS_API_KEY;
 
@@ -113,7 +110,7 @@ async function asaasGet<T>(path: string): Promise<T> {
   }
 
   const response = await fetch(
-    `${sandboxBaseUrl}${path}`,
+    `${baseUrl}${path}`,
     {
       method: "GET",
       headers: {

@@ -1,3 +1,4 @@
+import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 import { asaasRequest } from "./asaasClient.js";
 
 type AsaasPaymentPage = {
@@ -29,11 +30,7 @@ function isRecord(
 export async function listAsaasCheckoutPaymentIds(
   checkoutId: string,
 ): Promise<string[]> {
-  if (process.env.ASAAS_ENV !== "sandbox") {
-    throw new Error(
-      "Descoberta de pagamentos liberada apenas no Sandbox",
-    );
-  }
+  getAsaasAccessBaseUrl();
 
   if (!/^[A-Za-z0-9_-]{8,150}$/.test(checkoutId)) {
     throw new Error("ID do checkout invalido");

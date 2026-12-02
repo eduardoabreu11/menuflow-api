@@ -1,7 +1,15 @@
 type AsaasEnvironment = "sandbox" | "production";
 
 function getAsaasEnvironment(): AsaasEnvironment {
-  return process.env.ASAAS_ENV === "production" ? "production" : "sandbox";
+  const value = process.env.ASAAS_ENV;
+
+  if (!value) return "sandbox";
+
+  if (value !== "sandbox" && value !== "production") {
+    throw new Error("ASAAS_ENV invalido");
+  }
+
+  return value;
 }
 
 function getDefaultAsaasBaseUrl(environment: AsaasEnvironment) {
@@ -12,14 +20,25 @@ function getDefaultAsaasBaseUrl(environment: AsaasEnvironment) {
   return "https://api-sandbox.asaas.com/v3";
 }
 
+function getSafeAsaasBaseUrl(environment: AsaasEnvironment): string {
+  const expected = getDefaultAsaasBaseUrl(environment);
+  const configured = process.env.ASAAS_BASE_URL?.trim();
+
+  if (!configured) return expected;
+
+  if (configured.replace(/\/+$/, "") !== expected) {
+    throw new Error("ASAAS_BASE_URL incompativel com ASAAS_ENV");
+  }
+
+  return expected;
+}
 const environment = getAsaasEnvironment();
 
 export const asaasConfig = {
   environment,
   apiKey: process.env.ASAAS_API_KEY ?? "",
   baseUrl:
-    process.env.ASAAS_BASE_URL?.trim() ||
-    getDefaultAsaasBaseUrl(environment),
+    getSafeAsaasBaseUrl(environment),
   webhookToken: process.env.ASAAS_WEBHOOK_TOKEN ?? "",
 };
 

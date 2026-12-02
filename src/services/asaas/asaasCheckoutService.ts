@@ -165,23 +165,26 @@ function getValidMonthlyPrice(value: unknown) {
 }
 
 /* =========================================================
-   GARANTIR AMBIENTE SANDBOX
+   VALIDAR AMBIENTE ASAAS
 ========================================================= */
 
-function ensureCheckoutSandbox() {
+function ensureCheckoutEnvironment() {
   const config = ensureAsaasConfigured();
 
-  if (
-    asaasConfig.environment !== "sandbox" ||
-    new URL(config.baseUrl).hostname !== "api-sandbox.asaas.com"
-  ) {
+  const expected =
+    config.environment === "production"
+      ? "https://api.asaas.com/v3"
+      : config.environment === "sandbox"
+        ? "https://api-sandbox.asaas.com/v3"
+        : null;
+
+  if (!expected || config.baseUrl.replace(/\/+$/, "") !== expected) {
     throw new AppError(
-      "Checkout temporariamente habilitado apenas no sandbox",
+      "Configuracao do ambiente Asaas incompativel",
       503,
     );
   }
 }
-
 /* =========================================================
    CRIAR CHECKOUT DE ASSINATURA MENSAL
 ========================================================= */
@@ -189,8 +192,8 @@ function ensureCheckoutSandbox() {
 export async function createAsaasSubscriptionCheckoutService(
   data: CreateCheckoutInput,
 ) {
-  // Nao permite cobrancas reais nesta etapa.
-  ensureCheckoutSandbox();
+  // Exige correspondencia entre ambiente e URL do Asaas.
+  ensureCheckoutEnvironment();
 
   // Usa https://serviu.com.br conforme o .env.
   const frontendBaseUrl = getFrontendBaseUrl();
