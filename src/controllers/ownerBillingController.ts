@@ -2,6 +2,7 @@
 import type { Request, Response } from "express";
 
 import { pool } from "../database/database.js";
+import { validateAsaasCheckoutLink } from "../services/asaas/asaasCheckoutLink.js";
 import { AppError } from "../utils/AppError.js";
 import { cancelPendingOwnerCheckoutService } from "../services/asaas/asaasOwnerCheckoutCancellationService.js";
 
@@ -204,7 +205,7 @@ export async function getOwnerPendingCheckoutController(req: Request, res: Respo
   const ownerId = req.user?.id;
   if (!ownerId) throw new AppError("Usuário não autenticado", 401);
   const result = await pool.query(`
-    SELECT id, plan_id, amount, asaas_checkout_id, expires_at, status
+    SELECT id, plan_id, amount, asaas_checkout_id, checkout_url, expires_at, status
     FROM asaas_checkout_sessions
     WHERE owner_user_id = $1 AND status = 'PENDING'
       AND expires_at > NOW() AND asaas_checkout_id IS NOT NULL
@@ -213,7 +214,7 @@ export async function getOwnerPendingCheckoutController(req: Request, res: Respo
   const c = result.rows[0];
   return res.json({checkout: c ? {
     session_id: c.id, plan_id: c.plan_id, amount: c.amount, expires_at: c.expires_at,
-    checkout_url: `https://sandbox.asaas.com/checkoutSession/show/${encodeURIComponent(c.asaas_checkout_id)}`,
+    checkout_url: validateAsaasCheckoutLink(c.checkout_url, c.asaas_checkout_id),
   } : null});
 }
 

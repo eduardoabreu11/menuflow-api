@@ -130,6 +130,7 @@ describe.skipIf(!enabled)("Asaas checkout — transações PostgreSQL reais em s
         subscription_id uuid,
         amount numeric(12,2) NOT NULL CHECK (amount > 0),
         asaas_checkout_id varchar(150) UNIQUE,
+        checkout_url TEXT,
         asaas_subscription_id varchar(150),
         asaas_customer_id varchar(150),
         status varchar(20) NOT NULL DEFAULT 'CREATING'
@@ -218,6 +219,15 @@ describe.skipIf(!enabled)("Asaas checkout — transações PostgreSQL reais em s
     const retry = await repo.markAsaasCheckoutCreated(created.session.id, "chk_it_created");
     expect(retry?.status).toBe("PENDING");
     expect(retry?.asaas_checkout_id).toBe("chk_it_created");
+  });
+
+  it("persiste o link oficial do Asaas e mantém o mesmo link em reprocessamento", async () => {
+    const created = await repo.reserveAsaasCheckoutSession(data);
+    const link = "https://www.asaas.com/000/checkoutSession/show/chk_it_link";
+    const saved = await repo.markAsaasCheckoutCreated(created.session.id, "chk_it_link", link);
+    expect(saved?.checkout_url).toBe(link);
+    const retried = await repo.markAsaasCheckoutCreated(created.session.id, "chk_it_link");
+    expect(retried?.checkout_url).toBe(link);
   });
 
   it("webhook CHECKOUT_PAID chega antes da resposta HTTP e mantém PAID", async () => {

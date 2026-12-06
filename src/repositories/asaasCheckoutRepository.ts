@@ -22,6 +22,7 @@ export type AsaasCheckoutSession = {
   subscription_id: string | null;
   amount: number;
   asaas_checkout_id: string | null;
+  checkout_url: string | null;
   asaas_subscription_id: string | null;
   status: CheckoutSessionStatus;
   expires_at: Date | null;
@@ -44,6 +45,7 @@ const checkoutColumns = `
   subscription_id,
   amount::float AS amount,
   asaas_checkout_id,
+  checkout_url,
   asaas_subscription_id,
   status,
   expires_at,
@@ -373,6 +375,7 @@ export async function reserveAsaasCheckoutSession(
 export async function markAsaasCheckoutCreated(
   sessionId: string,
   asaasCheckoutId: string,
+  checkoutUrl?: string,
 ) {
   const result =
     await pool.query<AsaasCheckoutSession>(
@@ -381,6 +384,7 @@ export async function markAsaasCheckoutCreated(
 
       SET
         asaas_checkout_id = $2,
+        checkout_url = COALESCE($3, checkout_url),
         status = CASE
           WHEN status = 'CREATING' THEN 'PENDING'
           ELSE status
@@ -407,6 +411,7 @@ export async function markAsaasCheckoutCreated(
       [
         sessionId,
         asaasCheckoutId,
+        checkoutUrl ?? null,
       ],
     );
 

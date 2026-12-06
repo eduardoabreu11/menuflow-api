@@ -11,6 +11,7 @@ import {
 import { AppError } from "../../utils/AppError.js";
 
 import { asaasRequest, AsaasRejectedRequestError } from "./asaasClient.js";
+import { validateAsaasCheckoutLink } from "./asaasCheckoutLink.js";
 
 /* =========================================================
    TIPOS
@@ -24,23 +25,10 @@ type CreateCheckoutInput = {
 
 type AsaasCheckoutResponse = {
   id: string;
+  link?: string | null;
 };
 
 const CHECKOUT_EXPIRATION_MINUTES = 60;
-
-/* =========================================================
-   URL DO CHECKOUT ASAAS
-========================================================= */
-
-function getCheckoutUrl(asaasCheckoutId: string) {
-  const id = encodeURIComponent(asaasCheckoutId);
-
-  if (asaasConfig.environment === "sandbox") {
-    return `https://sandbox.asaas.com/checkoutSession/show/${id}`;
-  }
-
-  return `https://asaas.com/checkoutSession/show?id=${id}`;
-}
 
 /* =========================================================
    URL PUBLICA DE RETORNO DO ASAAS
@@ -241,7 +229,7 @@ export async function createAsaasSubscriptionCheckoutService(
       message: "Checkout existente recuperado",
       session_id: session.id,
       checkout_id: session.asaas_checkout_id,
-      checkout_url: getCheckoutUrl(session.asaas_checkout_id),
+      checkout_url: validateAsaasCheckoutLink(session.checkout_url, session.asaas_checkout_id),
       status: session.status,
       plan_name: plan.name,
       amount,
@@ -330,12 +318,13 @@ export async function createAsaasSubscriptionCheckoutService(
   }
 
   const checkoutId = gatewayCheckout.id;
+  const checkoutLink = validateAsaasCheckoutLink(gatewayCheckout.link, checkoutId);
 
   /* =====================================================
      SALVAR CHECKOUT NO BANCO
   ===================================================== */
 
-  const updatedSession = await markAsaasCheckoutCreated(session.id, checkoutId);
+  const updatedSession = await markAsaasCheckoutCreated(session.id, checkoutId, checkoutLink);
 
   if (!updatedSession) {
     throw new AppError(
@@ -352,7 +341,7 @@ export async function createAsaasSubscriptionCheckoutService(
     message: "Checkout criado com sucesso",
     session_id: session.id,
     checkout_id: checkoutId,
-    checkout_url: getCheckoutUrl(checkoutId),
+    checkout_url: checkoutLink,
     status: updatedSession.status,
     plan_name: plan.name,
     amount,
