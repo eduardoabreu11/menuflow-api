@@ -142,6 +142,37 @@ describe("Webhook financeiro Asaas - fluxo assincrono", () => {
     expect(mocks.syncRecurring).not.toHaveBeenCalled();
   });
 
+  it("confirma resposta rapida de PAYMENT externo em production", async () => {
+    vi.stubEnv("ASAAS_ENV", "production");
+    vi.stubEnv("ASAAS_BASE_URL", "https://api.asaas.com/v3");
+    mocks.recordPayment.mockResolvedValueOnce({
+      eventId: "evt_externo_teste",
+      eventName: "PAYMENT_CREATED",
+      paymentId: "pay_externo_teste",
+      subscriptionId: null,
+      alreadyProcessed: false,
+      duplicate: false,
+    });
+
+    const req = requestForPayment();
+    req.body.id = "evt_externo_teste";
+    req.body.event = "PAYMENT_CREATED";
+    req.body.payment = { id: "pay_externo_teste", checkoutSession: null };
+    const { res, status, json } = responseMock();
+
+    await handleAsaasWebhook(req, res);
+
+    expect(mocks.recordPayment).toHaveBeenCalledOnce();
+    expect(status).toHaveBeenCalledWith(200);
+    expect(json).toHaveBeenCalledWith(expect.objectContaining({
+      received: true,
+      processed: false,
+      pending_reconciliation: true,
+    }));
+    expect(mocks.reconcilePayment).not.toHaveBeenCalled();
+    expect(mocks.syncRecurring).not.toHaveBeenCalled();
+    expect(mocks.syncManualCharge).not.toHaveBeenCalled();
+  });
   it("mantem a conciliacao tradicional quando a flag esta desativada", async () => {
     vi.stubEnv("ASAAS_WEBHOOK_RECOVERY_ENABLED", "false");
     mocks.reconcilePayment.mockResolvedValue({ linked: true });

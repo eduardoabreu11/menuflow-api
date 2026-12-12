@@ -174,7 +174,7 @@ export async function handleAsaasWebhook(
     // O evento ja foi armazenado na inbox.
     // A conciliacao sera feita pela rotina de recuperacao.
     if (
-      process.env.ASAAS_ENV === "sandbox" &&
+      (process.env.ASAAS_ENV === "sandbox" || process.env.ASAAS_ENV === "production") &&
       process.env.ASAAS_WEBHOOK_RECOVERY_ENABLED === "true"
     ) {
       return res.status(200).json({
