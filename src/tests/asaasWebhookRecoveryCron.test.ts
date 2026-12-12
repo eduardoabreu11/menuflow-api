@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   pending: vi.fn(),
   checkoutInbox: vi.fn(),
   checkouts: vi.fn(),
+  expired: vi.fn(),
 }));
 
 vi.mock("../database/database.js", () => ({
@@ -32,6 +33,9 @@ vi.mock("../services/asaas/asaasPaidCheckoutRecoveryService.js", () => ({
   recoverPaidAsaasCheckouts: mocks.checkouts,
 }));
 
+vi.mock("../services/asaas/asaasExpiredCheckoutRecoveryService.js", () => ({
+  recoverExpiredAsaasCheckouts: mocks.expired,
+}));
 type RecoverySummary = {
   examined: number;
   processed?: number;
@@ -96,6 +100,7 @@ describe("Agendador de recuperacao do Asaas", () => {
     mocks.checkoutInbox.mockResolvedValue({ ...emptySummary });
     mocks.pending.mockResolvedValue({ ...emptySummary });
     mocks.checkouts.mockResolvedValue({ ...emptySummary });
+    mocks.expired.mockResolvedValue({ ...emptySummary, expired: 0 });
 
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     vi.spyOn(console, "error").mockImplementation(() => undefined);

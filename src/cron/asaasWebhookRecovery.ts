@@ -13,6 +13,8 @@ import {
   recoverPaidAsaasCheckouts,
 } from "../services/asaas/asaasPaidCheckoutRecoveryService.js";
 
+import { recoverExpiredAsaasCheckouts } from "../services/asaas/asaasExpiredCheckoutRecoveryService.js";
+
 const INTERVAL_MS = 5 * 60 * 1000;
 
 const LOCK_KEY_1 = 736118;
@@ -57,6 +59,16 @@ async function runRecovery(): Promise<void> {
       console.error("[ASAAS CHECKOUT INBOX] Falha:", error);
     }
 
+    // Liberar somente checkouts com prova autenticada de expiracao;
+    // hora local, sozinha, nunca libera segunda cobranca.
+    try {
+      const result = await recoverExpiredAsaasCheckouts();
+      if (result.examined > 0 || result.errors > 0) {
+        console.log("[ASAAS EXPIRED RECOVERY] Resultado:", result);
+      }
+    } catch (error) {
+      console.error("[ASAAS EXPIRED RECOVERY] Falha:", error);
+    }
     // Recuperar eventos financeiros registrados.
     try {
       const result = await recoverPendingAsaasWebhooks();
