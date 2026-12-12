@@ -12,6 +12,7 @@ import { AppError } from "../../utils/AppError.js";
 
 import { asaasRequest, AsaasRejectedRequestError } from "./asaasClient.js";
 import { validateAsaasCheckoutLink } from "./asaasCheckoutLink.js";
+import { getFirstAsaasBillingDate } from "./asaasFirstBillingDate.js";
 
 /* =========================================================
    TIPOS
@@ -89,49 +90,12 @@ function createCallbackUrl(
 }
 
 /* =========================================================
-   DATA DA PRIMEIRA COBRANCA
+   DATA DA PRIMEIRA COBRANCA (MESMA CONTRATACAO)
+   nao altera sessoes ja criadas nem confirma pagamento
 ========================================================= */
-
-/**
- * Regra temporaria de sandbox:
- * primeira cobranca no dia seguinte,
- * as 12h no horario de Brasilia.
- *
- * Revisar a data da primeira cobranca
- * antes de liberar o checkout em producao.
- */
-
 function getFirstBillingDate(): string {
-  const today = new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "America/Sao_Paulo",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-
-  const [year, month, day] = today.split("-").map(Number) as [
-    number,
-    number,
-    number,
-  ];
-
-  const targetMonth = new Date(Date.UTC(year, month, 1));
-
-  const lastDayOfMonth = new Date(
-    Date.UTC(targetMonth.getUTCFullYear(), targetMonth.getUTCMonth() + 1, 0),
-  ).getUTCDate();
-
-  const billingDay = Math.min(day, lastDayOfMonth);
-
-  const nextDate = [
-    targetMonth.getUTCFullYear(),
-    String(targetMonth.getUTCMonth() + 1).padStart(2, "0"),
-    String(billingDay).padStart(2, "0"),
-  ].join("-");
-
-  return `${nextDate} 12:00:00`;
+  return getFirstAsaasBillingDate();
 }
-
 /* =========================================================
    VALIDAR PRECO DO PLANO
 ========================================================= */
