@@ -1,12 +1,12 @@
 import { assertProductionPixDatabase } from "./asaasPixProductionPilotProof.js";
-import { pixMutationAllowed,productionPixPilotOwner } from "./asaasPixProductionPilotPolicy.js";
+import { pixMutationAllowed,productionPixPilotOwner,pixRuntimeDefaultOwner } from "./asaasPixProductionPilotPolicy.js";
 import { pool } from "../../database/database.js";
 import { asaasRequest } from "./asaasClient.js";
 import { applyAsaasPixMonthlyRenewal } from "./asaasPixMonthlyRenewalService.js";
 
 const BATCH_SIZE = 10;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-let cursor: string | null = null;
+const cursors=new Map<string,string|null>();
 let running = false;
 
 type Candidate = {
@@ -45,13 +45,15 @@ export async function recoverPaidAsaasPixMonthlyRenewals(ownerId?: string): Prom
       process.env.ASAAS_PIX_MONTHLY_RECOVERY_ENABLED !== "true" || running) return result;
   if (ownerId !== undefined && !UUID.test(ownerId)) return result;
   const productionOwner=productionPixPilotOwner();
-  if(productionOwner)ownerId=productionOwner;
+  if(productionOwner){ownerId=ownerId??pixRuntimeDefaultOwner();if(!ownerId)return result;}
   if (!productionOwner && !["localhost", "127.0.0.1", "::1"].includes(process.env.DB_HOST ?? "")) {
     throw new Error("PIX recovery requires local PostgreSQL");
   }
+  const cursorKey=ownerId??'';
+  const cursor=cursors.get(cursorKey)??null;
   running = true;
   try {
-    if(productionOwner)await assertProductionPixDatabase(productionOwner);
+    if(productionOwner)await assertProductionPixDatabase(ownerId);
     else {
     const db = await pool.query<{ name: string; addr: string }>(
       "SELECT current_database() AS name, host(inet_server_addr()) AS addr",
@@ -83,7 +85,7 @@ export async function recoverPaidAsaasPixMonthlyRenewals(ownerId?: string): Prom
     `, [cursor, BATCH_SIZE, ownerId ?? null]);
     // Rotate even past REVIEW/errors so a bad row cannot starve others.
     // The cursor is only an optimization; restart is safe because the marker is durable.
-    cursor = candidates.rows.length === BATCH_SIZE ? candidates.rows[candidates.rows.length - 1]!.id : null;
+    cursors.set(cursorKey,candidates.rows.length === BATCH_SIZE ? candidates.rows[candidates.rows.length - 1]!.id : null);
     result.examined = candidates.rows.length;
     for (const p of candidates.rows) {
       try {

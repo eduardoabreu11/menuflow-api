@@ -27,24 +27,37 @@ function methodScope(owner:string,env:NodeJS.ProcessEnv):boolean{
     env.ASAAS_CHECKOUT_CALLBACK_BASE_URL?.replace(/\/$/,'')===configuredProductionPixOrigin(env);
 }
 export function productionPaymentMethodPilotOwner(env:NodeJS.ProcessEnv=process.env):string|null{
-  const owner=productionPixPilotOwner(env);
-  return owner&&methodScope(owner,env)?owner:null;
+  const owner=env.ASAAS_PAYMENT_METHOD_CHANGE_OWNER_ID??'';
+  return productionPixPilotOwners(env).includes(owner)&&methodScope(owner,env)?owner:null;
 }
-export function productionPixPilotOwner(env:NodeJS.ProcessEnv=process.env):string|null{
+export function productionPixPilotOwners(env:NodeJS.ProcessEnv=process.env):string[]{
   const owner=env.ASAAS_PIX_PRODUCTION_PILOT_OWNER_ID??'';
+  const raw=env.ASAAS_PIX_PRODUCTION_ADDITIONAL_OWNER_IDS;
+  const owners=[owner,...(raw===undefined||raw===''?[]:raw.split(','))];
+  // Bounded explicit allowlist. No wildcard, case variants or duplicate identities.
+  if(owners.length>4||owners.some(x=>!UUID.test(x)||x!==x.toLowerCase())||new Set(owners).size!==owners.length)return [];
   if(env.ASAAS_ENV!=='production'||env.ASAAS_BASE_URL?.trim().replace(/\/+$/,'')!=='https://api.asaas.com/v3'||
     env.DB_NAME!=='serviu_ovi3'||!configuredProductionPixOrigin(env)||!/^dpg-[a-z0-9-]+-a$/i.test(env.DB_HOST??'')||
     env.ASAAS_PIX_PRODUCTION_PILOT_ENABLED!=='true'||!UUID.test(owner)||
     env.ASAAS_PIX_MONTHLY_ONBOARDING_OWNER_ID!==owner||
     env.ASAAS_WEBHOOK_RECOVERY_ENABLED!=='true'||
-    ((METHOD_FLAGS.some(k=>env[k]==='true')||env.ASAAS_PAYMENT_METHOD_PRODUCTION_PILOT_ENABLED==='true')&&!methodScope(owner,env))||
-    !FLAGS.every(k=>env['ASAAS_PIX_MONTHLY_'+k+'_ENABLED']==='true'))return null;
-  return owner;
+    ((METHOD_FLAGS.some(k=>env[k]==='true')||env.ASAAS_PAYMENT_METHOD_PRODUCTION_PILOT_ENABLED==='true')&&!owners.some(id=>methodScope(id,env)))||
+    !FLAGS.every(k=>env['ASAAS_PIX_MONTHLY_'+k+'_ENABLED']==='true'))return [];
+  return owners;
+}
+// Legacy primary remains stable; never use it to filter a multi-owner operation.
+export function productionPixPilotOwner(env:NodeJS.ProcessEnv=process.env):string|null{
+  return productionPixPilotOwners(env)[0]??null;
+}
+export function pixRuntimeDefaultOwner(env:NodeJS.ProcessEnv=process.env):string{
+  if(env.ASAAS_ENV!=='production')return env.ASAAS_PIX_MONTHLY_ONBOARDING_OWNER_ID??'';
+  const owners=productionPixPilotOwners(env);
+  return owners.length===1?owners[0]!: '';
 }
 export function pixMutationAllowed(owner?:string,env:NodeJS.ProcessEnv=process.env):boolean{
   if(env.ASAAS_ENV==='sandbox')return true;
-  const pilot=productionPixPilotOwner(env);
-  return pilot!==null&&(owner===undefined||owner===pilot);
+  const pilots=productionPixPilotOwners(env);
+  return pilots.length>0&&(owner===undefined||pilots.includes(owner));
 }
 export function pixGatewayMatches(config:{environment:string;baseUrl:string},env:NodeJS.ProcessEnv=process.env):boolean{
   if(!pixMutationAllowed(undefined,env))return false;

@@ -1,5 +1,5 @@
 import {legacyPaymentAllowed} from './asaasPaymentMethodLegacyIsolation.js';
-import { productionPixPilotOwner } from "./asaasPixProductionPilotPolicy.js";
+import { productionPixPilotOwners } from "./asaasPixProductionPilotPolicy.js";
 import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 
 import { pool } from "../../database/database.js";
@@ -167,7 +167,8 @@ export async function recoverPendingAsaasWebhooks():
      armazenados para anÃ¡lise.
   ===================================================== */
 
-  const productionPixOwner=productionPixPilotOwner();
+  const owners=productionPixPilotOwners();
+  const productionPixOwner=owners.length?owners:null;
   const pixEnabled=(process.env.ASAAS_ENV==="sandbox" && process.env.ASAAS_PIX_MONTHLY_CREATION_ENABLED==="true") || productionPixOwner!==null;
   const pending = await pool.query<PendingEvent>(
     `
@@ -243,7 +244,7 @@ export async function recoverPendingAsaasWebhooks():
           FROM payments p
           JOIN subscriptions s ON s.id = p.subscription_id
           WHERE $1::boolean = TRUE
-            AND ($2::uuid IS NULL OR (p.owner_user_id=$2::uuid
+            AND ($2::uuid[] IS NULL OR (p.owner_user_id=ANY($2::uuid[])
               AND s.status IN ('PENDING','ACTIVE','OVERDUE')
               AND p.gateway_response->>'stage'='LINKED'
               AND p.gateway_payment_id=e.payload->'payment'->>'id'))
@@ -272,8 +273,8 @@ export async function recoverPendingAsaasWebhooks():
         )
       )
 
-    ORDER BY CASE WHEN $2::uuid IS NOT NULL AND EXISTS(
-      SELECT 1 FROM payments pp WHERE pp.owner_user_id=$2::uuid
+    ORDER BY CASE WHEN $2::uuid[] IS NOT NULL AND EXISTS(
+      SELECT 1 FROM payments pp WHERE pp.owner_user_id=ANY($2::uuid[])
         AND pp.gateway_response->>'origin'='SERVIU_PIX_MONTHLY_V1'
         AND pp.gateway_payment_id=e.payload->'payment'->>'id'
     ) THEN 1 ELSE 0 END, e.created_at ASC
@@ -409,7 +410,7 @@ export async function recoverPendingAsaasWebhooks():
           FROM payments p
           JOIN subscriptions s ON s.id = p.subscription_id
           WHERE s.asaas_subscription_id IS NULL
-            AND ($3::uuid IS NULL OR (p.owner_user_id=$3::uuid
+            AND ($3::uuid[] IS NULL OR (p.owner_user_id=ANY($3::uuid[])
               AND s.status IN ('PENDING','ACTIVE','OVERDUE')
               AND p.gateway_response->>'stage'='LINKED' AND p.gateway_payment_id=$1))
             AND p.gateway_provider = 'ASAAS'

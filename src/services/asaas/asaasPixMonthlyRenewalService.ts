@@ -1,6 +1,6 @@
 import {noActiveMethodChangeLocked} from './asaasPaymentMethodLegacyIsolation.js';
 import { assertProductionPixDatabase } from "./asaasPixProductionPilotProof.js";
-import { pixMutationAllowed,productionPixPilotOwner } from "./asaasPixProductionPilotPolicy.js";
+import { pixMutationAllowed } from "./asaasPixProductionPilotPolicy.js";
 import { pool } from "../../database/database.js";
 
 /**
@@ -67,7 +67,7 @@ export async function applyAsaasPixMonthlyRenewal(
     return { decision: "REVIEW", reason: "Identificador de pagamento invalido" };
   }
 
-  if(process.env.ASAAS_ENV==="production" && (!expected || expected.ownerId!==productionPixPilotOwner())) return {decision:"DEFERRED",reason:"Prova remota do piloto obrigatoria"};
+  if(process.env.ASAAS_ENV==="production" && (!expected || !pixMutationAllowed(expected.ownerId))) return {decision:"DEFERRED",reason:"Prova remota do piloto obrigatoria"};
   await assertProductionPixDatabase(expected?.ownerId);
 
   // Descoberta anterior a transacao, exclusivamente para obter a ordem de locks.

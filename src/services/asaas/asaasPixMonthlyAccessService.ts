@@ -1,5 +1,5 @@
 import {noActiveMethodChangeLocked} from './asaasPaymentMethodLegacyIsolation.js';
-import { PIX_PROD_MUTATION_DB,productionPixPilotOwner,pixMutationAllowed } from "./asaasPixProductionPilotPolicy.js";
+import { PIX_PROD_MUTATION_DB,productionPixPilotOwner,pixMutationAllowed,pixRuntimeDefaultOwner } from "./asaasPixProductionPilotPolicy.js";
 import { pool } from '../../database/database.js';
 import { asaasRequest } from './asaasClient.js';
 import { PIX_PERIOD, PIX_NO_CARD, PIX_CURRENT, PIX_LOCAL_DATABASE, pixAccessEnabled } from './asaasPixMonthlyAccessPolicy.js';
@@ -89,14 +89,16 @@ export async function enforceAsaasPixMonthlyAccess(subscriptionId: string): Prom
     throw error;
   } finally { client.release(destroy); }
 }
-let cursor: string | null = null;
+const cursors=new Map<string,string|null>();
 let running = false;
 export async function recoverAsaasPixMonthlyAccess(ownerId?: string) {
   const result = {examined:0,changed:0,review:0,errors:0};
   if (!pixAccessEnabled() || running || (ownerId !== undefined && !UUID.test(ownerId))) return result;
   if(!pixMutationAllowed(ownerId))return result;
   const productionOwner=productionPixPilotOwner();
-  if(productionOwner)ownerId=productionOwner;
+  if(productionOwner){ownerId=ownerId??pixRuntimeDefaultOwner();if(!ownerId)return result;}
+  const cursorKey=ownerId??'';
+  const cursor=cursors.get(cursorKey)??null;
   running=true;
   try {
     const safe=await pool.query<{safe:boolean}>(`SELECT (${productionOwner?PIX_PROD_MUTATION_DB:PIX_LOCAL_DATABASE}) AS safe`);
@@ -109,7 +111,7 @@ export async function recoverAsaasPixMonthlyAccess(ownerId?: string) {
         AND ($1::uuid IS NULL OR s.id>$1::uuid)
         AND ($2::uuid IS NULL OR s.owner_user_id=$2::uuid)
       ORDER BY s.id LIMIT 10`,[cursor, ownerId ?? null]);
-    cursor=rows.rows.length===10?rows.rows[9]!.id:null;
+    cursors.set(cursorKey,rows.rows.length===10?rows.rows[9]!.id:null);
     for(const s of rows.rows) {
       result.examined++;
       try { const r=await enforceAsaasPixMonthlyAccess(s.id); if(r.changed) result.changed++;

@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
-import {productionPixPilotOwner,pixMutationAllowed,pixGatewayMatches,productionPixOriginAllowed,PIX_PROD_MUTATION_DB} from '../services/asaas/asaasPixProductionPilotPolicy.js';
-import {pixRuntimeOwner} from '../services/asaas/asaasPixMonthlyRuntimePolicy.js';
+import {productionPixPilotOwner,productionPixPilotOwners,pixRuntimeDefaultOwner,pixMutationAllowed,pixGatewayMatches,productionPixOriginAllowed,PIX_PROD_MUTATION_DB} from '../services/asaas/asaasPixProductionPilotPolicy.js';
+import {pixRuntimeOwner,pixRuntimeOwners} from '../services/asaas/asaasPixMonthlyRuntimePolicy.js';
 import {pixAccessEnabled,pixEntitlementProof} from '../services/asaas/asaasPixMonthlyAccessPolicy.js';
 const owner='3387f58e-9973-4cf4-9a2b-5847aa183a51';
 const flags=Object.fromEntries(['CREATION','ONBOARDING','POLLING','RENEWAL','RECOVERY','ACCESS','GENERATION','RUNTIME'].map(k=>['ASAAS_PIX_MONTHLY_'+k+'_ENABLED','true']));
@@ -16,6 +16,21 @@ describe('PIX Production: piloto inicial, configuracao sem dados reais',()=>{
   expect(pixAccessEnabled(env)).toBe(true);
   expect(pixGatewayMatches({environment:'production',baseUrl:'https://api.asaas.com/v3'},env)).toBe(true);
   expect(pixGatewayMatches({environment:'sandbox',baseUrl:'https://api-sandbox.asaas.com/v3'},env)).toBe(false);
+ });
+ it('autoriza lista explicita limitada sem trocar o owner principal',()=>{
+  const second='d61a8a9a-9071-4502-b46a-438b9bdfa518';
+  const multi={...env,ASAAS_PIX_PRODUCTION_ADDITIONAL_OWNER_IDS:second};
+  expect(productionPixPilotOwners(multi)).toEqual([owner,second]);
+  expect(productionPixPilotOwner(multi)).toBe(owner);
+  expect(pixRuntimeOwners(multi)).toEqual([owner,second]);
+  expect(pixRuntimeDefaultOwner(multi)).toBe('');
+  expect(pixMutationAllowed(second,multi)).toBe(true);
+  expect(pixMutationAllowed('00000000-0000-4000-8000-000000000001',multi)).toBe(false);
+  for(const bad of [owner,second+','+second,'*',second+',',' '+second,second.toUpperCase(),[1,2,3,4].map(n=>'00000000-0000-4000-8000-00000000000'+n).join(',')]){
+   const invalid={...env,ASAAS_PIX_PRODUCTION_ADDITIONAL_OWNER_IDS:bad};
+   expect(productionPixPilotOwners(invalid)).toEqual([]);
+   expect(pixMutationAllowed(owner,invalid)).toBe(false);
+  }
  });
  it('falha fechado se falta qualquer flag, scope, worker ou origens',()=>{
   const invalid=[{ASAAS_PIX_PRODUCTION_PILOT_ENABLED:'false'},{ASAAS_PIX_PRODUCTION_PILOT_OWNER_ID:'other'},

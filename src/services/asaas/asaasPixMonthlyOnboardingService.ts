@@ -1,5 +1,5 @@
 import {noActiveMethodChangeLocked} from './asaasPaymentMethodLegacyIsolation.js';
-import { productionPixPilotOwner, PIX_PROD_MUTATION_DB, pixGatewayMatches } from "./asaasPixProductionPilotPolicy.js";
+import { pixMutationAllowed, PIX_PROD_MUTATION_DB, pixGatewayMatches } from "./asaasPixProductionPilotPolicy.js";
 import { HISTORIC_CARD_CHECKOUT } from "./asaasPixMonthlyAccessPolicy.js";
 import type { PoolClient } from 'pg';
 import { pool } from '../../database/database.js';
@@ -43,7 +43,7 @@ export function normalizeOwnerCpf(raw: string | null): string {
   return cpf;
 }
 export function isPixOnboardingPilot(owner: string): boolean {
-  if(process.env.ASAAS_ENV==='production')return productionPixPilotOwner()===owner;
+  if(process.env.ASAAS_ENV==='production')return pixMutationAllowed(owner);
   return process.env.ASAAS_ENV === 'sandbox' &&
     process.env.ASAAS_PIX_MONTHLY_CREATION_ENABLED === 'true' &&
     process.env.ASAAS_PIX_MONTHLY_ONBOARDING_ENABLED === 'true' &&
@@ -59,7 +59,7 @@ function assertPilot(owner: string) {
   const config=ensureAsaasConfigured();
   if(!pixGatewayMatches(config)) throw new AppError('Ambiente Asaas PIX invalido',403);
 }
-// Shared with card checkout for the ONE authorized sandbox pilot. No wait/queued pool exhaustion.
+// Shared with card checkout per explicitly authorized owner. No wait/queued pool exhaustion.
 // Session lock spans local reservation and remote calls; no SQL transaction spans HTTP.
 export async function withPixPilotOwnerLock<T>(owner: string, work: (client: PoolClient)=>Promise<T>): Promise<T> {
   assertPilot(owner);

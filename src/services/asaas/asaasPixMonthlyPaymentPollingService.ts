@@ -1,3 +1,4 @@
+import {pixRuntimeDefaultOwner} from './asaasPixProductionPilotPolicy.js';
 import {noActiveMethodChangeLocked} from './asaasPaymentMethodLegacyIsolation.js';
 import { HISTORIC_CARD_CHECKOUT } from './asaasPixMonthlyAccessPolicy.js';
 import type { PoolClient } from 'pg';
@@ -165,10 +166,9 @@ export async function reconcileAsaasPixMonthlyPaymentByPolling(owner: string,pay
     renewal:renewal.decision,access:access.decision,...(access.reason?{reason:access.reason}:{})};
 }
 
-// Sandbox pilot ONLY. Automatic recovery when the inbox is empty, with a small
+// Authorized pilot only. Automatic recovery when the inbox is empty, with a small
 // bound and no card/legacy candidates. Subsequent workers can retry PAID rows.
-export async function recoverAsaasPixMonthlyPaymentByPolling() {
-  const owner=process.env.ASAAS_PIX_MONTHLY_ONBOARDING_OWNER_ID??'';
+export async function recoverAsaasPixMonthlyPaymentByPolling(owner=pixRuntimeDefaultOwner()) {
   if (!pixPaymentPollingEnabled(owner)) return deferred('Polling PIX desligado ou fora do piloto');
   // Validate actual connection BEFORE selecting any candidate.
   const rows=await withPixPilotOwnerLock(owner,async client=>client.query<{id:string}>(`

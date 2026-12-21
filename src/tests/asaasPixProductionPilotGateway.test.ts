@@ -16,7 +16,7 @@ const charge={localPaymentId:id,asaasCustomerId:'cus_mock',amount:5,dueDate:'202
 beforeEach(()=>{
  vi.resetAllMocks();
  for(const [k,v] of Object.entries(env))vi.stubEnv(k,v);
- m.query.mockImplementation(async(sql:string)=>sql.includes('current_database()')?{rows:[{safe:true}]}:{rowCount:1,rows:[{}]});
+ m.query.mockImplementation(async(sql:string)=>sql.includes('current_database()')?{rows:[{safe:true}]}:{rowCount:1,rows:[{owner_user_id:owner}]});
  m.request.mockResolvedValue({id:'pay_mock',customer:'cus_mock',billingType:'PIX',value:5,dueDate:charge.dueDate,status:'PENDING',externalReference:id});
 });
 afterEach(()=>vi.unstubAllEnvs());
@@ -44,8 +44,20 @@ describe('gateway PIX Production mockado - sem chamadas reais',()=>{
   expect((await createAsaasPixMonthlyCharge(charge)).id).toBe('pay_mock');
   expect(m.query.mock.calls[1]?.[0]).toContain("p.gateway_response->>'stage'='REQUESTED'");
   expect(m.query.mock.calls[1]?.[0]).toContain("asaas_payment_method_changes");
-  expect(m.query.mock.calls[1]?.[1]).toEqual([owner,id,null,'cus_mock',5,charge.dueDate,'create']);
+  expect(m.query.mock.calls[1]?.[1]).toEqual([[owner],id,null,'cus_mock',5,charge.dueDate,'create']);
   expect(m.request).toHaveBeenCalledExactlyOnceWith('/payments',{method:'POST',body:{customer:'cus_mock',billingType:'PIX',value:5,dueDate:charge.dueDate,description:'Mensalidade',externalReference:id}});
+ });
+ it('prova do segundo owner e filtro UUID[] antes do POST; terceiro recusado',async()=>{
+  const second='d61a8a9a-9071-4502-b46a-438b9bdfa518';
+  vi.stubEnv('ASAAS_PIX_PRODUCTION_ADDITIONAL_OWNER_IDS',second);
+  m.query.mockResolvedValueOnce({rows:[{safe:true}]}).mockResolvedValueOnce({rowCount:1,rows:[{owner_user_id:second}]});
+  expect((await createAsaasPixMonthlyCharge(charge)).id).toBe('pay_mock');
+  expect(m.query.mock.calls[1]?.[0]).toContain('p.owner_user_id=ANY($1::uuid[])');
+  expect(m.query.mock.calls[1]?.[1]?.[0]).toEqual([owner,second]);
+  m.request.mockClear();
+  m.query.mockResolvedValueOnce({rows:[{safe:true}]}).mockResolvedValueOnce({rowCount:1,rows:[{owner_user_id:'00000000-0000-4000-8000-000000000001'}]});
+  await expect(createAsaasPixMonthlyCharge(charge)).rejects.toThrow();
+  expect(m.request).not.toHaveBeenCalled();
  });
  it('QR de cobranca alheia nunca consulta gateway',async()=>{
   m.query.mockResolvedValueOnce({rows:[{safe:true}]}).mockResolvedValueOnce({rowCount:0});

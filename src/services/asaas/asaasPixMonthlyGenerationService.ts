@@ -1,3 +1,4 @@
+import {pixRuntimeDefaultOwner} from './asaasPixProductionPilotPolicy.js';
 import {noActiveMethodChange} from './asaasPaymentMethodLegacyIsolation.js';
 import type { PoolClient } from 'pg';
 import { verifyReturnedCardRemote } from './asaasReturnedCardProof.js';
@@ -112,10 +113,9 @@ function checkExisting(c: Candidate, rows: LocalPayment[]): GenerationResult | n
 function matches(a: Candidate,b: Candidate): boolean {
   return a.id===b.id && a.owner_user_id===b.owner_user_id && a.status===b.status && a.due===b.due && a.amount===b.amount && a.customer===b.customer && a.prior_id===b.prior_id && a.prior_gateway_id===b.prior_gateway_id && a.prior_due===b.prior_due && a.prior_amount===b.prior_amount && JSON.stringify(a.bridge)===JSON.stringify(b.bridge);
 }
-// One explicitly authorized local pilot. Calls existing transactional reservation/claim.
+// One explicitly authorized owner per call. Calls existing transactional reservation/claim.
 // All remote calls outside SQL transactions; claim in creation service is durable.
-export async function generateAsaasPixMonthlyDue(): Promise<GenerationResult> {
-  const owner=process.env.ASAAS_PIX_MONTHLY_ONBOARDING_OWNER_ID??'';
+export async function generateAsaasPixMonthlyDue(owner=pixRuntimeDefaultOwner()): Promise<GenerationResult> {
   if(!enabled(owner)) return {decision:'DISABLED',reason:'Geracao PIX piloto desabilitada'};
   try {
     return await withPixPilotOwnerLock(owner,async(client)=>{

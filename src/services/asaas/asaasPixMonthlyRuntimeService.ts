@@ -1,6 +1,6 @@
 import { pixGatewayMatches,PIX_PROD_MUTATION_DB } from "./asaasPixProductionPilotPolicy.js";
 import {pool} from '../../database/database.js';
-import {pixRuntimeOwner,runPixRuntimeTasks} from './asaasPixMonthlyRuntimePolicy.js';
+import {pixRuntimeOwners,runPixRuntimeTasks} from './asaasPixMonthlyRuntimePolicy.js';
 import {withPixPilotOwnerLock} from './asaasPixMonthlyOnboardingService.js';
 import {reconcileAsaasPixMonthlyPayment} from './asaasPixMonthlyReconciliationService.js';
 import {recoverAsaasPixMonthlyPaymentByPolling} from './asaasPixMonthlyPaymentPollingService.js';
@@ -10,7 +10,7 @@ import {generateAsaasPixMonthlyDue} from './asaasPixMonthlyGenerationService.js'
 import {asaasConfig} from '../../config/asaas.js';
 
 const LOCK_A=736118, LOCK_B=20261220;
-const scope=()=>pixGatewayMatches(asaasConfig)?pixRuntimeOwner():null;
+const scope=()=>pixGatewayMatches(asaasConfig)?pixRuntimeOwners():[];
 
 // Never retry an uncertain POST. Discovery is read-only against the gateway;
 // the existing reconciliation service links only exact identity and value.
@@ -37,8 +37,8 @@ async function recoverRequested(owner:string){
 // Shared by the API cron and the standalone worker. Cluster-wide lock is
 // separate from the per-owner lock already held by each financial service.
 export async function runAsaasPixRuntimeOnce(){
-  const owner=scope();
-  if(!owner)return {decision:'DISABLED' as const};
+  const owners=scope();
+  if(!owners.length)return {decision:'DISABLED' as const};
   const client=await pool.connect();
   let acquired=false,discard=false;
   try{
@@ -47,26 +47,31 @@ export async function runAsaasPixRuntimeOnce(){
     const lock=await client.query<{ok:boolean}>('SELECT pg_try_advisory_lock($1::int,$2::int) AS ok',[LOCK_A,LOCK_B]);
     acquired=lock.rows[0]?.ok===true;
     if(!acquired)return {decision:'BUSY' as const};
-    const result=await runPixRuntimeTasks(owner,{
-      recoverReservation:recoverRequested,
-      polling:async()=>{
-        const r=await recoverAsaasPixMonthlyPaymentByPolling();
-        if(r.decision==='REVIEW'||r.decision==='ACCESS_REVIEW')throw new Error('Polling exige revisao');
-      },
-      renewal:async(id)=>{
-        const r=await recoverPaidAsaasPixMonthlyRenewals(id);
-        if(r.errors||r.review||r.deferred)throw new Error('Renovacao exige revisao');
-      },
-      access:async(id)=>{
-        const r=await recoverAsaasPixMonthlyAccess(id);
-        if(r.errors||r.review)throw new Error('Acesso exige revisao');
-      },
-      generation:async()=>{
-        const r=await generateAsaasPixMonthlyDue();
-        if(r.decision==='ERROR'||r.decision==='REVIEW')throw new Error('Geracao exige revisao');
-      },
-    },()=>scope()===owner);
-    return {decision:'CYCLE' as const,...result};
+    const results:Awaited<ReturnType<typeof runPixRuntimeTasks>>[]=[];
+    for(const owner of owners){
+      const result=await runPixRuntimeTasks(owner,{
+        recoverReservation:recoverRequested,
+        polling:async(id)=>{
+          const r=await recoverAsaasPixMonthlyPaymentByPolling(id);
+          if(r.decision==='REVIEW'||r.decision==='ACCESS_REVIEW')throw new Error('Polling exige revisao');
+        },
+        renewal:async(id)=>{
+          const r=await recoverPaidAsaasPixMonthlyRenewals(id);
+          if(r.errors||r.review||r.deferred)throw new Error('Renovacao exige revisao');
+        },
+        access:async(id)=>{
+          const r=await recoverAsaasPixMonthlyAccess(id);
+          if(r.errors||r.review)throw new Error('Acesso exige revisao');
+        },
+        generation:async(id)=>{
+          const r=await generateAsaasPixMonthlyDue(id);
+          if(r.decision==='ERROR'||r.decision==='REVIEW')throw new Error('Geracao exige revisao');
+        },
+      },()=>scope().includes(owner));
+      results.push(result);
+    }
+    if(results.length===1)return {decision:'CYCLE' as const,...results[0]!};
+    return {decision:'CYCLE' as const,owners:results.length,completed:results[0]!.completed.filter(s=>results.every(r=>r.completed.includes(s))),failed:[...new Set(results.flatMap(r=>r.failed))],interrupted:results.some(r=>r.interrupted),ownerResults:results};
   }finally{
     if(acquired){
       try{const r=await client.query<{ok:boolean}>('SELECT pg_advisory_unlock($1::int,$2::int) AS ok',[LOCK_A,LOCK_B]);discard=r.rows[0]?.ok!==true;}

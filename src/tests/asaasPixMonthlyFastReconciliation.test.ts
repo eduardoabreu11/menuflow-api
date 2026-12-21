@@ -3,7 +3,7 @@ const m = vi.hoisted(() => ({
   owner: vi.fn(), query: vi.fn(), reconcile: vi.fn(),
 }));
 vi.mock("../database/database.js", () => ({ pool: { query: m.query } }));
-vi.mock("../services/asaas/asaasPixProductionPilotPolicy.js", () => ({ productionPixPilotOwner: m.owner }));
+vi.mock("../services/asaas/asaasPixProductionPilotPolicy.js", () => ({ productionPixPilotOwners: m.owner }));
 vi.mock("../services/asaas/asaasPaymentMethodLegacyIsolation.js", () => ({ legacyPaymentAllowed: () => "TRUE" }));
 vi.mock("../services/asaas/asaasPixMonthlyPaymentPollingService.js", () => ({ reconcileAsaasPixMonthlyPaymentByPolling: m.reconcile }));
 import { scheduleAsaasPixMonthlyFastReconciliation as schedule } from "../services/asaas/asaasPixMonthlyFastReconciliationService.js";
@@ -14,8 +14,8 @@ describe("PIX fast — durable inbox, immediate background reconciliation", () =
   beforeEach(() => {
     vi.resetAllMocks();
     vi.useFakeTimers();
-    m.owner.mockReturnValue(owner);
-    m.query.mockResolvedValue({ rows: [{ id: local }] });
+    m.owner.mockReturnValue([owner]);
+    m.query.mockResolvedValue({ rows: [{ id: local, owner_user_id:owner }] });
     m.reconcile.mockResolvedValue({ decision: "ACTIVE" });
   });
   afterEach(async () => { await vi.runAllTimersAsync(); vi.useRealTimers(); });
@@ -25,13 +25,13 @@ describe("PIX fast — durable inbox, immediate background reconciliation", () =
     expect(m.query).not.toHaveBeenCalled();
     await vi.runAllTimersAsync();
     expect(m.query).toHaveBeenCalledTimes(1);
-    expect(m.query.mock.calls[0]![1]).toEqual([receipt.eventId, receipt.eventName, receipt.paymentId, owner]);
+    expect(m.query.mock.calls[0]![1]).toEqual([receipt.eventId, receipt.eventName, receipt.paymentId, [owner]]);
     expect(m.reconcile).toHaveBeenCalledExactlyOnceWith(owner, local);
   });
   it("does not process card subscriptions, creation or disabled pilot", async () => {
     schedule({ ...receipt, subscriptionId: "sub_test" });
     schedule({ ...receipt, eventName: "PAYMENT_CREATED" });
-    m.owner.mockReturnValue(null);
+    m.owner.mockReturnValue([]);
     schedule(receipt);
     await vi.runAllTimersAsync();
     expect(m.query).not.toHaveBeenCalled();
@@ -45,9 +45,27 @@ describe("PIX fast — durable inbox, immediate background reconciliation", () =
   });
   it("rechecks pilot after scheduling", async () => {
     schedule(receipt);
-    m.owner.mockReturnValue(null);
+    m.owner.mockReturnValue([]);
     await vi.runAllTimersAsync();
     expect(m.query).not.toHaveBeenCalled();
+  });
+  it("routes simultaneous events to their exact authorized owners",async()=>{
+    const second="3387f58e-9973-4cf4-9a2b-5847aa183a51";
+    m.owner.mockReturnValue([owner,second]);
+    m.query.mockResolvedValueOnce({rows:[{id:local,owner_user_id:owner}]})
+      .mockResolvedValueOnce({rows:[{id:"second_local",owner_user_id:second}]});
+    schedule(receipt);
+    schedule({...receipt,eventId:"evt_second",paymentId:"pay_second"});
+    await vi.runAllTimersAsync();
+    expect(m.reconcile).toHaveBeenCalledTimes(2);
+    expect(m.reconcile).toHaveBeenCalledWith(owner,local);
+    expect(m.reconcile).toHaveBeenCalledWith(second,"second_local");
+  });
+  it("refuses an unexpected owner even with a returned row",async()=>{
+    m.query.mockResolvedValue({rows:[{id:local,owner_user_id:"outside"}]});
+    schedule(receipt);
+    await vi.runAllTimersAsync();
+    expect(m.reconcile).not.toHaveBeenCalled();
   });
   it("releases the in-process guard on failure for later events", async () => {
     m.reconcile.mockRejectedValueOnce(new Error("mock failure"));

@@ -1,8 +1,8 @@
 import {describe,it,expect,vi,beforeEach,afterEach} from 'vitest';
 const m=vi.hoisted(()=>({connect:vi.fn(),query:vi.fn(),release:vi.fn(),ownerLock:vi.fn(),
-  reconciliation:vi.fn(),poll:vi.fn(),renew:vi.fn(),access:vi.fn(),generation:vi.fn()}));
+  reconciliation:vi.fn(),poll:vi.fn(),renew:vi.fn(),access:vi.fn(),generation:vi.fn(),config:{environment:'sandbox',baseUrl:'https://api-sandbox.asaas.com/v3'}}));
 vi.mock('../database/database.js',()=>({pool:{connect:m.connect}}));
-vi.mock('../config/asaas.js',()=>({asaasConfig:{environment:'sandbox',baseUrl:'https://api-sandbox.asaas.com/v3'}}));
+vi.mock('../config/asaas.js',()=>({asaasConfig:m.config}));
 vi.mock('../services/asaas/asaasPixMonthlyOnboardingService.js',()=>({withPixPilotOwnerLock:m.ownerLock}));
 vi.mock('../services/asaas/asaasPixMonthlyReconciliationService.js',()=>({reconcileAsaasPixMonthlyPayment:m.reconciliation}));
 vi.mock('../services/asaas/asaasPixMonthlyPaymentPollingService.js',()=>({recoverAsaasPixMonthlyPaymentByPolling:m.poll}));
@@ -15,6 +15,7 @@ const flags=Object.fromEntries(['CREATION','ONBOARDING','POLLING','RENEWAL','REC
 const env={...flags,ASAAS_ENV:'sandbox',ASAAS_BASE_URL:'https://api-sandbox.asaas.com/v3',DB_NAME:'serviu_dev',DB_HOST:'localhost',ASAAS_PIX_MONTHLY_ONBOARDING_OWNER_ID:owner};
 beforeEach(()=>{
  vi.resetAllMocks();
+ m.config.environment='sandbox';m.config.baseUrl='https://api-sandbox.asaas.com/v3';
  for(const [k,v] of Object.entries(env))vi.stubEnv(k,v);
  m.connect.mockResolvedValue({query:m.query,release:m.release});
  m.query.mockImplementation(async(sql:string)=>{
@@ -54,6 +55,22 @@ describe('runtime PIX - pool e travas mockados, sem chamadas reais',()=>{
   expect(m.generation).toHaveBeenCalledOnce();
   expect(m.query.mock.calls[2]?.[0]).toContain('pg_advisory_unlock');
   expect(m.release).toHaveBeenCalledWith(false);
+ });
+ it('Production processes each owner under one global lock, isolating a failure',async()=>{
+  const second='d61a8a9a-9071-4502-b46a-438b9bdfa518';
+  const production={ASAAS_ENV:'production',ASAAS_BASE_URL:'https://api.asaas.com/v3',DB_NAME:'serviu_ovi3',DB_HOST:'dpg-mock-a',
+    FRONTEND_URL:'https://serviu.com.br',ASAAS_PIX_PRODUCTION_PILOT_ENABLED:'true',ASAAS_PIX_PRODUCTION_PILOT_OWNER_ID:owner,
+    ASAAS_PIX_PRODUCTION_ADDITIONAL_OWNER_IDS:second,ASAAS_WEBHOOK_RECOVERY_ENABLED:'true'};
+  for(const [k,v] of Object.entries(production))vi.stubEnv(k,v);
+  m.config.environment='production';m.config.baseUrl=production.ASAAS_BASE_URL;
+  m.poll.mockResolvedValueOnce({decision:'REVIEW'});
+  const result=await runAsaasPixRuntimeOnce();
+  expect(result).toMatchObject({decision:'CYCLE',owners:2,failed:['polling'],interrupted:true});
+  expect(m.poll.mock.calls).toEqual([[owner],[second]]);
+  expect(m.renew.mock.calls).toEqual([[owner],[second]]);
+  expect(m.access.mock.calls).toEqual([[owner],[second]]);
+  expect(m.generation.mock.calls).toEqual([[second]]);
+  expect(m.query.mock.calls.filter(([sql])=>String(sql).includes('pg_try_advisory_lock'))).toHaveLength(1);
  });
  it('reserva incerta sem resultado nunca reemite e descarta sessao se unlock falha',async()=>{
   m.ownerLock.mockImplementationOnce(async(_owner:string,fn:Function)=>fn({query:async()=>({rows:[{id:'3387f58e-9973-4cf4-9a2b-5847aa183a51'}]})}));

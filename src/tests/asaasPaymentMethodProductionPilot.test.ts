@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from 'vitest';
-import {productionPixPilotOwner,productionPaymentMethodPilotOwner} from '../services/asaas/asaasPixProductionPilotPolicy.js';
+import {productionPixPilotOwner,productionPixPilotOwners,productionPaymentMethodPilotOwner} from '../services/asaas/asaasPixProductionPilotPolicy.js';
 import {legacyCheckoutAllowed,legacyPaymentAllowed,noActiveMethodChange,noActiveMethodChangeLocked,legacyPaymentAllowedLocked} from '../services/asaas/asaasPaymentMethodLegacyIsolation.js';
 import type {PoolClient} from 'pg';
 const owner='3387f58e-9973-4cf4-9a2b-5847aa183a51';
@@ -31,6 +31,14 @@ describe('Production payment method: separate opt-in and durable isolation',()=>
   expect(productionPaymentMethodPilotOwner({...both,ASAAS_PAYMENT_METHOD_CHANGE_OWNER_ID:'other'})).toBeNull();
   expect(productionPaymentMethodPilotOwner({...both,ASAAS_PAYMENT_METHOD_AUTOMATION_ENABLED:'false'})).toBeNull();
   expect(productionPaymentMethodPilotOwner({...both,ASAAS_WEBHOOK_RECOVERY_ENABLED:'false'})).toBeNull();
+ });
+ it('allows only one method-change owner from the explicit PIX allowlist',()=>{
+  const second='d61a8a9a-9071-4502-b46a-438b9bdfa518';
+  const multi={...enabled,ASAAS_PIX_PRODUCTION_ADDITIONAL_OWNER_IDS:second,ASAAS_PAYMENT_METHOD_CHANGE_OWNER_ID:second};
+  expect(productionPixPilotOwners(multi)).toEqual([owner,second]);
+  expect(productionPaymentMethodPilotOwner(multi)).toBe(second);
+  expect(productionPaymentMethodPilotOwner({...multi,ASAAS_PAYMENT_METHOD_CHANGE_OWNER_ID:'00000000-0000-4000-8000-000000000001'})).toBeNull();
+  expect(productionPixPilotOwners({...multi,ASAAS_PAYMENT_METHOD_AUTOMATION_ENABLED:'false'})).toEqual([]);
  });
  it('durable protection has no feature flag dependency',()=>{
   const disabled={ASAAS_ENV:'production'};

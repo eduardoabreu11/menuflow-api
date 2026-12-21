@@ -1,4 +1,4 @@
-import { productionPixPilotOwner } from "./asaasPixProductionPilotPolicy.js";
+import { productionPixPilotOwner,productionPixPilotOwners } from "./asaasPixProductionPilotPolicy.js";
 // Runtime opt-in is distinct from the individual financial mutation flags.
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function pixRuntimeOwner(env:NodeJS.ProcessEnv=process.env):string|null {
@@ -10,6 +10,11 @@ export function pixRuntimeOwner(env:NodeJS.ProcessEnv=process.env):string|null {
     (env.ASAAS_BASE_URL??'https://api-sandbox.asaas.com/v3').trim().replace(/\/+$/,'')!=='https://api-sandbox.asaas.com/v3'||
     !UUID.test(owner)||!required.every(k=>env['ASAAS_PIX_MONTHLY_'+k+'_ENABLED']==='true'))return null;
   return owner;
+}
+export function pixRuntimeOwners(env:NodeJS.ProcessEnv=process.env):string[]{
+  if(env.ASAAS_ENV==='production')return productionPixPilotOwners(env);
+  const owner=pixRuntimeOwner(env);
+  return owner?[owner]:[];
 }
 export type PixRuntimeTasks={
   recoverReservation:(owner:string)=>Promise<unknown>;

@@ -104,7 +104,8 @@ describe("Recuperacao Asaas - integracao PIX mensal no worker", () => {
   });
   it("Production opt-in filtra PIX por owner e preserva roteamento legado", async () => {
     const owner="3387f58e-9973-4cf4-9a2b-5847aa183a51";
-    const env={ASAAS_ENV:"production",ASAAS_BASE_URL:"https://api.asaas.com/v3",DB_NAME:"serviu_ovi3",DB_HOST:"dpg-mock-a",
+    const second="d61a8a9a-9071-4502-b46a-438b9bdfa518";
+    const env={ASAAS_PIX_PRODUCTION_ADDITIONAL_OWNER_IDS:second,ASAAS_ENV:"production",ASAAS_BASE_URL:"https://api.asaas.com/v3",DB_NAME:"serviu_ovi3",DB_HOST:"dpg-mock-a",
       FRONTEND_URL:"https://serviu.com.br",ASAAS_PIX_PRODUCTION_PILOT_OWNER_ID:owner,ASAAS_PIX_MONTHLY_ONBOARDING_OWNER_ID:owner,
       ASAAS_PIX_PRODUCTION_PILOT_ENABLED:"true",ASAAS_WEBHOOK_RECOVERY_ENABLED:"true",
       ASAAS_PAYMENT_METHOD_CHANGE_ENABLED:"false",ASAAS_PAYMENT_METHOD_PANEL_ENABLED:"false",ASAAS_PAYMENT_METHOD_AUTOMATION_ENABLED:"false",
@@ -114,9 +115,9 @@ describe("Recuperacao Asaas - integracao PIX mensal no worker", () => {
       mocks.pixSync.mockResolvedValue({decision:"PROCESSED",paymentId:EVENT.external_reference,status:"PAID"});
       const result=await recoverPendingAsaasWebhooks();
       expect(result.processed).toBe(1);
-      expect(mocks.query.mock.calls[0]?.[1]).toEqual([true,owner]);
-      const candidate=mocks.query.mock.calls.find(([sql])=>String(sql).includes("p.owner_user_id=$3::uuid"));
-      expect(candidate?.[1]).toEqual([EVENT.payment_id,EVENT.external_reference,owner]);
+      expect(mocks.query.mock.calls[0]?.[1]).toEqual([true,[owner,second]]);
+      const candidate=mocks.query.mock.calls.find(([sql])=>String(sql).includes("p.owner_user_id=ANY($3::uuid[])"));
+      expect(candidate?.[1]).toEqual([EVENT.payment_id,EVENT.external_reference,[owner,second]]);
       expect(mocks.recurringSync).not.toHaveBeenCalled();
       expect(mocks.reconcile).not.toHaveBeenCalled();
     }finally{vi.unstubAllEnvs();}
