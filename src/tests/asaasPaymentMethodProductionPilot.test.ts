@@ -20,9 +20,17 @@ describe('Production payment method: separate opt-in and durable isolation',()=>
   for(const patch of [{ASAAS_PAYMENT_METHOD_PRODUCTION_PILOT_ENABLED:'false'},{ASAAS_PAYMENT_METHOD_CHANGE_OWNER_ID:'other'},
     {ASAAS_PAYMENT_METHOD_PANEL_ENABLED:'false'},{ASAAS_PAYMENT_METHOD_CHANGE_ENABLED:'false'},
     {ASAAS_PAYMENT_METHOD_AUTOMATION_ENABLED:'false'},{ASAAS_CHECKOUT_CALLBACK_BASE_URL:'https://evil.test'},
-    {ASAAS_CHECKOUT_FAST_RECONCILIATION_ENABLED:'true'},{ASAAS_WEBHOOK_RECOVERY_ENABLED:'false'}]){
+    {ASAAS_WEBHOOK_RECOVERY_ENABLED:'false'}]){
     expect(productionPaymentMethodPilotOwner({...enabled,...patch})).toBeNull();
   }
+ });
+ it('coexists with ordinary checkout fast reconciliation without widening scope',()=>{
+  const both={...enabled,ASAAS_CHECKOUT_FAST_RECONCILIATION_ENABLED:'true'};
+  expect(productionPixPilotOwner(both)).toBe(owner);
+  expect(productionPaymentMethodPilotOwner(both)).toBe(owner);
+  expect(productionPaymentMethodPilotOwner({...both,ASAAS_PAYMENT_METHOD_CHANGE_OWNER_ID:'other'})).toBeNull();
+  expect(productionPaymentMethodPilotOwner({...both,ASAAS_PAYMENT_METHOD_AUTOMATION_ENABLED:'false'})).toBeNull();
+  expect(productionPaymentMethodPilotOwner({...both,ASAAS_WEBHOOK_RECOVERY_ENABLED:'false'})).toBeNull();
  });
  it('durable protection has no feature flag dependency',()=>{
   const disabled={ASAAS_ENV:'production'};

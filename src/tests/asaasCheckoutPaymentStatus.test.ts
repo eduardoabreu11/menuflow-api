@@ -11,14 +11,16 @@ const mocks = vi.hoisted(() => ({
   connect: vi.fn(),
   release: vi.fn(),
   query: vi.fn(),
+  poolQuery: vi.fn(),
 }));
 
 vi.mock("../database/database.js", () => ({
-  pool: { connect: mocks.connect },
+  pool: { connect: mocks.connect, query: mocks.poolQuery },
 }));
 
 import {
   reconcileAsaasPaymentById,
+  reconcileStoredAsaasPayments,
 } from "../services/asaas/asaasCheckoutReconciliationService.js";
 
 const paymentId = "pay_teste_status";
@@ -56,10 +58,22 @@ function mockAsaas(paymentStatus: string) {
   return fetchMock;
 }
 
-function mockDatabase(hasAuthenticatedPaidEvent: boolean) {
+const ownerId = "9f301079-45d0-4b6c-ab5d-6123fe6598d9";
+function mockDatabase(hasAuthenticatedPaidEvent: boolean, proof = {
+  owner: true, activeGuard: true, paymentGuard: true,
+}) {
   mocks.query.mockImplementation(async (sql: string) => {
     if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") {
       return { rows: [], rowCount: 0 };
+    }
+    if (sql.includes("SET LOCAL lock_timeout")) return {rows: [], rowCount: 0};
+    if (sql.includes("FOR UPDATE OF u")) {
+      expect(sql).toContain("a.checkout_session_id=c.id");
+      return { rows: proof.owner ? [{id:ownerId}] : [], rowCount: proof.owner ? 1 : 0 };
+    }
+    if (sql.includes("AS allowed")) {
+      const allowed = sql.includes("SERVIU_CARD_METHOD_CHANGE_V1") ? proof.paymentGuard : proof.activeGuard;
+      return {rows:[{allowed}],rowCount:1};
     }
     if (sql.includes("FROM asaas_checkout_sessions c") && sql.includes("FOR UPDATE OF c")) {
       return { rows: [{
@@ -128,6 +142,49 @@ describe("Seguranca da ativacao inicial Asaas", () => {
     expect(mocks.query.mock.calls.some(([sql]) => String(sql).includes("INSERT INTO subscriptions"))).toBe(true);
     expect(mocks.query).toHaveBeenCalledWith("COMMIT");
     expect(mocks.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("Production: checkout comum preservado com guarda de owner antes do checkout", async () => {
+    vi.stubEnv("ASAAS_ENV","production");
+    vi.stubEnv("ASAAS_BASE_URL","https://api.asaas.com/v3");
+    mockAsaas("PENDING");
+    mockDatabase(true);
+    expect((await reconcileAsaasPaymentById(paymentId)).linked).toBe(true);
+    const sql = mocks.query.mock.calls.map(([q]) => String(q));
+    const owner = sql.findIndex(q => q.includes("FOR UPDATE OF u"));
+    const checkout = sql.findIndex(q => q.includes("FOR UPDATE OF c"));
+    const proof = sql.findIndex(q => q.includes("AS allowed"));
+    const write = sql.findIndex(q => q.includes("INSERT INTO subscriptions"));
+    expect(owner).toBeGreaterThan(-1);
+    expect(checkout).toBeGreaterThan(owner);
+    expect(proof).toBeGreaterThan(checkout);
+    expect(write).toBeGreaterThan(proof);
+  });
+  it.each([
+    {owner:false, activeGuard:true, paymentGuard:true},
+    {owner:true, activeGuard:false, paymentGuard:true},
+    {owner:true, activeGuard:true, paymentGuard:false},
+  ])("Production: recusa disputa ou vínculo da troca mesmo com fast habilitado %j", async (proof) => {
+    vi.stubEnv("ASAAS_ENV","production");
+    vi.stubEnv("ASAAS_BASE_URL","https://api.asaas.com/v3");
+    vi.stubEnv("ASAAS_CHECKOUT_FAST_RECONCILIATION_ENABLED","true");
+    mockAsaas("CONFIRMED");
+    mockDatabase(true,proof);
+    expect((await reconcileAsaasPaymentById(paymentId)).linked).toBe(false);
+    expect(mocks.query.mock.calls.some(([q]) => /INSERT INTO subscriptions|UPDATE asaas_checkout_sessions/.test(String(q)))).toBe(false);
+  });
+  it("Production: lista da inbox exclui checkout e pagamento da troca antes do gateway", async () => {
+    vi.stubEnv("ASAAS_ENV","production");
+    vi.stubEnv("ASAAS_BASE_URL","https://api.asaas.com/v3");
+    const fetchMock = mockAsaas("CONFIRMED");
+    mocks.poolQuery.mockResolvedValue({rows:[]});
+    await reconcileStoredAsaasPayments(checkoutId);
+    expect(mocks.poolQuery).toHaveBeenCalledTimes(1);
+    const [sql,params] = mocks.poolQuery.mock.calls[0]!;
+    expect(sql).toContain("a.checkout_session_id=c.id");
+    expect(sql).toContain("SERVIU_CARD_METHOD_CHANGE_V1");
+    expect(params).toEqual([checkoutId]);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("recusa PENDING sem CHECKOUT_PAID autenticado", async () => {

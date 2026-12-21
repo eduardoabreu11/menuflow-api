@@ -22,7 +22,7 @@ const METHOD_FLAGS=['ASAAS_PAYMENT_METHOD_PANEL_ENABLED','ASAAS_PAYMENT_METHOD_C
 function methodScope(owner:string,env:NodeJS.ProcessEnv):boolean{
   return env.ASAAS_PAYMENT_METHOD_PRODUCTION_PILOT_ENABLED==='true'&&
     METHOD_FLAGS.every(k=>env[k]==='true')&&env.ASAAS_PAYMENT_METHOD_CHANGE_OWNER_ID===owner&&
-    env.ASAAS_CHECKOUT_FAST_RECONCILIATION_ENABLED!=='true'&&
+    // Legacy checkout reconciliation independently excludes method-change intents.
     configuredProductionPixOrigin(env)!==null&&
     env.ASAAS_CHECKOUT_CALLBACK_BASE_URL?.replace(/\/$/,'')===configuredProductionPixOrigin(env);
 }

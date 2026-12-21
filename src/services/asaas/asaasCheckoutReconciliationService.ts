@@ -1,4 +1,4 @@
-import {legacyCheckoutAllowed,noActiveMethodChangeLocked} from './asaasPaymentMethodLegacyIsolation.js';
+import {legacyCheckoutAllowed,legacyPaymentAllowed,legacyPaymentAllowedLocked} from './asaasPaymentMethodLegacyIsolation.js';
 import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 
 import { pool } from "../../database/database.js";
@@ -160,6 +160,26 @@ export async function reconcileAsaasPaymentById(
   try {
     await client.query("BEGIN");
 
+    // The switch executor locks owner -> subscription -> checkout. Serialize
+    // the legacy write with that owner first, then recheck eligibility after
+    // obtaining the lock. Never hold the checkout lock while waiting for owner.
+    let lockedOwner: string | null = null;
+    if (process.env.ASAAS_ENV === "production") {
+      await client.query("SET LOCAL lock_timeout = '5s'");
+      const candidates = await client.query<{ id: string }>(`
+        SELECT u.id FROM users u
+        JOIN asaas_checkout_sessions c ON c.owner_user_id=u.id
+        WHERE c.asaas_checkout_id=$1 AND u.role='RESTAURANT_OWNER'
+          AND (${legacyCheckoutAllowed("c")})
+        FOR UPDATE OF u
+      `, [payment.checkoutSession]);
+      if (candidates.rows.length !== 1 || !candidates.rows[0]) {
+        await client.query("COMMIT");
+        return { linked:false, reason:"Checkout legado não elegível" };
+      }
+      lockedOwner = candidates.rows[0].id;
+    }
+
     const checkoutResult = await client.query<CheckoutRow>(
       `
       SELECT
@@ -188,9 +208,11 @@ export async function reconcileAsaasPaymentById(
     const checkout = checkoutResult.rows[0];
 
     if (
+      checkoutResult.rows.length !== 1 ||
       !checkout ||
+      (lockedOwner !== null && checkout.owner_user_id !== lockedOwner) ||
       checkout.status !== "PAID" ||
-      !(await noActiveMethodChangeLocked(client,checkout.owner_user_id)) ||
+      !(await legacyPaymentAllowedLocked(client, checkout.owner_user_id, paymentId)) ||
       !checkout.plan_active ||
       !sameMoney(checkout.amount, payment.value) ||
       !sameMoney(checkout.amount, checkout.plan_price)
@@ -355,15 +377,21 @@ export async function reconcileAsaasPaymentById(
 export async function reconcileStoredAsaasPayments(
   checkoutId: string,
 ): Promise<void> {
+  // Avoid even read-only gateway calls for a checkout or payment owned by
+  // the method-change executor. The writer rechecks under transactional locks.
+  const production = process.env.ASAAS_ENV === "production";
   const result = await pool.query<{ payment_id: string }>(
     `
     SELECT DISTINCT
-      payload -> 'payment' ->> 'id' AS payment_id
-    FROM asaas_webhook_events
-    WHERE event_name LIKE 'PAYMENT_%'
-      AND created_at >= NOW() - INTERVAL '2 days'
-      AND (payload -> 'payment' ->> 'id') ~ '^pay_[A-Za-z0-9_]+$'
-      AND payload -> 'payment' ->> 'checkoutSession' = $1
+      e.payload -> 'payment' ->> 'id' AS payment_id
+    FROM asaas_webhook_events e
+    WHERE e.event_name LIKE 'PAYMENT_%'
+      AND e.created_at >= NOW() - INTERVAL '2 days'
+      AND (e.payload -> 'payment' ->> 'id') ~ '^pay_[A-Za-z0-9_]+$'
+      AND e.payload -> 'payment' ->> 'checkoutSession' = $1
+      ${production ? `AND (${legacyPaymentAllowed("e")})
+        AND EXISTS (SELECT 1 FROM asaas_checkout_sessions c
+          WHERE c.asaas_checkout_id=$1 AND (${legacyCheckoutAllowed("c")}))` : ""}
     LIMIT 10
     `,
     [checkoutId],
