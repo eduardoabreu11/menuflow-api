@@ -1,3 +1,4 @@
+import { scheduleAsaasPixMonthlyFastReconciliation } from "../services/asaas/asaasPixMonthlyFastReconciliationService.js";
 import { configuredPaymentMethodWebhookOwner, recordPaymentMethodWebhook } from "../services/asaas/asaasPaymentMethodAutomation.js";
 import { getAsaasAccessBaseUrl } from "../services/asaas/asaasAccessEnvironment.js";
 import { scheduleAsaasCheckoutFastReconciliation } from "../services/asaas/asaasCheckoutFastReconciliationService.js";
@@ -186,6 +187,7 @@ export async function handleAsaasWebhook(
       (process.env.ASAAS_ENV === "sandbox" || process.env.ASAAS_ENV === "production") &&
       process.env.ASAAS_WEBHOOK_RECOVERY_ENABLED === "true"
     ) {
+      scheduleAsaasPixMonthlyFastReconciliation(receipt);
       return res.status(200).json({
         received: true,
         event: receipt.eventName,
