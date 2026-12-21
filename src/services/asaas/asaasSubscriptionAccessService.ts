@@ -1,3 +1,4 @@
+import { classifyAsaasDeletion } from "./asaasDeletedPaymentPolicy.js";
 import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 
 import { pool } from "../../database/database.js";
@@ -23,6 +24,10 @@ export type AsaasPayment = {
   value: number;
   dueDate: string;
   checkoutSession?: string | null;
+  deleted?: boolean;
+  paymentDate?: string | null;
+  clientPaymentDate?: string | null;
+  confirmedDate?: string | null;
 };
 
 type PaymentPage = {
@@ -387,6 +392,10 @@ export function evaluateAsaasPaymentHistory(
     }
 
     paymentIds.add(payment.id);
+    const deletion=classifyAsaasDeletion(payment);
+    if (deletion==='REVIEW') return {decision:'REVIEW',applied:false,
+      reason:'Exclusao da cobranca contraditoria',paymentId:payment.id,dueDate:payment.dueDate};
+    if (deletion==='DELETED_UNPAID') continue;
 
     if (dueDates.has(payment.dueDate)) {
       return {
@@ -407,7 +416,7 @@ export function evaluateAsaasPaymentHistory(
   const duePayments = payments
     .filter(
       (payment) =>
-        payment.dueDate <= today,
+        classifyAsaasDeletion(payment) === "LIVE" && payment.dueDate <= today,
     )
     .sort(
       (a, b) =>

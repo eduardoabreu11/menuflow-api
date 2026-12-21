@@ -26,3 +26,21 @@ export function validateAsaasCheckoutLink(link: unknown, checkoutId: string): st
   }
   return url.toString();
 }
+
+/** Strict environment-bound link for the payment-method panel; legacy initial checkout unchanged. */
+export function validatePaymentMethodCheckoutLink(link: unknown, checkoutId: string, environment = process.env.ASAAS_ENV): string {
+  const validated = validateAsaasCheckoutLink(link, checkoutId);
+  const url = new URL(validated);
+  const hosts = environment === 'sandbox' ? ['sandbox.asaas.com', 'www.sandbox.asaas.com']
+    : environment === 'production' ? ['asaas.com', 'www.asaas.com'] : [];
+  const path = url.pathname.match(/^\/(?:000\/)?checkoutSession\/show(?:\/([A-Za-z0-9_-]+))?\/?$/);
+  const pathId = path?.[1];
+  const queryIds = url.searchParams.getAll('id');
+  const pathMatches = pathId === checkoutId &&
+    (queryIds.length === 0 || (queryIds.length === 1 && queryIds[0] === checkoutId));
+  const queryMatches = !!path && !pathId && queryIds.length === 1 && queryIds[0] === checkoutId;
+  if (!hosts.includes(url.hostname) || url.port || !path || (!pathMatches && !queryMatches)) {
+    throw new AppError("Link do checkout não corresponde ao ambiente e à sessão Asaas", 502);
+  }
+  return validated;
+}

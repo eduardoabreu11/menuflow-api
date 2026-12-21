@@ -1,4 +1,9 @@
+import { runAsaasPixRuntimeOnce } from '../services/asaas/asaasPixMonthlyRuntimeService.js';
+import { recoverAsaasPixMonthlyPaymentByPolling } from '../services/asaas/asaasPixMonthlyPaymentPollingService.js';
+import { generateAsaasPixMonthlyDue } from "../services/asaas/asaasPixMonthlyGenerationService.js";
+import { recoverAsaasPixMonthlyAccess } from "../services/asaas/asaasPixMonthlyAccessService.js";
 import { Pool } from "pg";
+import { recoverPaidAsaasPixMonthlyRenewals } from "../services/asaas/asaasPixMonthlyRenewalRecoveryService.js";
 import { pool } from "../database/database.js";
 import {
   recoverPendingAsaasWebhooks,
@@ -136,6 +141,45 @@ async function runRecovery(): Promise<void> {
       await retryPaidAccessIfAuthorized();
     } catch (error) {
       console.error("[ASAAS RECOVERY] Falha ao reavaliar acesso pago:", error);
+    }
+    // When the new runtime is explicitly enabled, the same cross-process lock
+    // covers this worker and the normal API cron. Never fall back on a refusal.
+    if (process.env.ASAAS_PIX_MONTHLY_RUNTIME_ENABLED === 'true') {
+      try { console.log('[PIX RUNTIME]',await runAsaasPixRuntimeOnce()); }
+      catch { console.warn('[PIX RUNTIME] Falha inconclusiva'); }
+      return;
+    }
+    // Legacy manual Sandbox mode; do not run alongside the new runtime.
+    // Sandbox pilot: reconcile independently when no webhook was delivered.
+    try {
+      if (process.env.ASAAS_PIX_MONTHLY_POLLING_ENABLED === 'true') {
+        console.log('[PIX POLLING]', await recoverAsaasPixMonthlyPaymentByPolling());
+      }
+    } catch (error) {
+      console.error('[PIX POLLING] Falha na rotina:', error);
+    }
+    // Independent of webhook processing: recover even after a process restart.
+    try {
+      if (process.env.ASAAS_PIX_MONTHLY_RECOVERY_ENABLED === "true") {
+        const pix = await recoverPaidAsaasPixMonthlyRenewals();
+        console.log("[PIX RENEWAL RECOVERY] Resultado:", pix);
+      }
+    } catch (error) {
+      console.error("[PIX RENEWAL RECOVERY] Falha na rotina:", error);
+    }
+    try {
+      if (process.env.ASAAS_PIX_MONTHLY_ACCESS_ENABLED === "true") {
+        console.log("[PIX ACCESS] Resultado:", await recoverAsaasPixMonthlyAccess());
+      }
+    } catch (error) {
+      console.error("[PIX ACCESS] Falha na rotina:", error);
+    }
+    try {
+      if (process.env.ASAAS_PIX_MONTHLY_GENERATION_ENABLED === "true") {
+        console.log("[PIX GENERATION] Resultado:", await generateAsaasPixMonthlyDue());
+      }
+    } catch (error) {
+      console.error("[PIX GENERATION] Falha na rotina:", error);
     }
   } finally {
     running = false;

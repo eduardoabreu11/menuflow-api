@@ -1,3 +1,4 @@
+import {legacyCheckoutAllowed,noActiveMethodChangeLocked} from './asaasPaymentMethodLegacyIsolation.js';
 import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 
 import { pool } from "../../database/database.js";
@@ -8,6 +9,7 @@ type AsaasPayment = {
   subscription?: string | null;
   customer?: string | null;
   status: string;
+  deleted?: boolean;
   value: number;
 };
 
@@ -109,6 +111,7 @@ export async function reconcileAsaasPaymentById(
 
   if (
     payment.id !== paymentId ||
+    payment.deleted === true ||
     !payment.checkoutSession ||
     !payment.subscription ||
     !payment.customer
@@ -176,7 +179,7 @@ export async function reconcileAsaasPaymentById(
       JOIN restaurants r
         ON r.id = c.restaurant_id
        AND r.owner_user_id = c.owner_user_id
-      WHERE c.asaas_checkout_id = $1
+      WHERE c.asaas_checkout_id = $1 AND (${legacyCheckoutAllowed("c")})
       FOR UPDATE OF c
       `,
       [payment.checkoutSession],
@@ -187,6 +190,7 @@ export async function reconcileAsaasPaymentById(
     if (
       !checkout ||
       checkout.status !== "PAID" ||
+      !(await noActiveMethodChangeLocked(client,checkout.owner_user_id)) ||
       !checkout.plan_active ||
       !sameMoney(checkout.amount, payment.value) ||
       !sameMoney(checkout.amount, checkout.plan_price)

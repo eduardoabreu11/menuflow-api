@@ -52,12 +52,19 @@ async function runScenario(config: Scenario) {
   let queries = 0;
   let ended = 0;
   let intervals = 0;
+  let timerCallback: (() => void) | undefined;
+  let timerMs: number | undefined;
   const fakePool = {
-    async query(_sql: string, params: [string | null, number]) {
+    async query(sql: string, params?: [string | null, number, string | null]) {
       queries++;
-      const [after, limit] = params;
+      if (sql.startsWith("SELECT current_database()")) {
+        return { rows: [{ db: "serviu_dev", host: "::1", schema_name: "public" }] };
+      }
+      if (!params) throw new Error("Parametros ausentes");
+      expect(sql).toContain("s.id = $3::uuid");
+      const [after, limit, scope] = params;
       const rows = ids
-        .filter((id) => !after || id > after)
+        .filter((id) => (!after || id > after) && (!scope || id === scope))
         .slice(0, limit)
         .map((id) => ({ id, asaas_subscription_id: `sub_${id.replace(/-/g, "")}` }));
       return { rows };
@@ -84,14 +91,19 @@ async function runScenario(config: Scenario) {
     },
     fakeProcess,
     fakeConsole,
-    () => { intervals++; },
+    (callback: () => void, ms: number) => { intervals++; timerCallback = callback; timerMs = ms; },
   );
   if (config.rejected) {
     await expect(invocation).rejects.toThrow(config.rejected);
   } else {
     await invocation;
   }
-  return { seen, queries, ended, intervals, exitCode: fakeProcess.exitCode };
+  if (timerCallback) {
+    timerCallback();
+    // Flush promise continuations of the mocked second tick.
+    for (let i = 0; i < 30; i++) await Promise.resolve();
+  }
+  return { seen, queries, ended, intervals, timerMs, exitCode: fakeProcess.exitCode };
 }
 
 describe("Worker de acesso Asaas --once (sem rede/banco)", () => {
@@ -132,6 +144,34 @@ describe("Worker de acesso Asaas --once (sem rede/banco)", () => {
     });
     expect(result.seen).toHaveLength(0);
     expect(result.ended).toBe(1);
+  });
+  it("worker periodico Sandbox repete apenas o piloto a cada 5 minutos", async () => {
+    const id = "00000000-0000-0000-0000-000000000002";
+    const result = await runScenario({
+      count: 3,
+      argv: ["node", "worker", "--sandbox-pilot-subscription=" + id],
+      env: { ASAAS_BILLING_ACCESS_WORKER_ENABLED: "true" },
+    });
+    expect(result.seen).toEqual(Array(2).fill("sub_" + id.replace(/-/g, "")));
+    expect(result.intervals).toBe(1);
+    expect(result.timerMs).toBe(5 * 60 * 1000);
+  });
+  it("recusa escopo de piloto em Production", async () => {
+    const result = await runScenario({
+      count: 3,
+      argv: ["node", "worker", "--sandbox-pilot-subscription=00000000-0000-0000-0000-000000000002"],
+      env: { ASAAS_ENV: "production", ASAAS_BILLING_ACCESS_WORKER_ENABLED: "true" },
+      rejected: "Sandbox",
+    });
+    expect(result.seen).toEqual([]);
+    expect(result.intervals).toBe(0);
+  });
+  it("recusa escopo vazio antes de selecionar qualquer conta", async () => {
+    const result = await runScenario({
+      count: 3, argv: ["node", "worker", "--sandbox-pilot-subscription="],
+      env: { ASAAS_BILLING_ACCESS_WORKER_ENABLED: "true" }, rejected: "invalido",
+    });
+    expect(result.queries).toBe(0);
   });
   it("recusa banco remoto", async () => {
     const result = await runScenario({

@@ -1,3 +1,5 @@
+import {legacyPaymentAllowed} from './asaasPaymentMethodLegacyIsolation.js';
+import { productionPixPilotOwner } from "./asaasPixProductionPilotPolicy.js";
 import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 
 import { pool } from "../../database/database.js";
@@ -17,6 +19,9 @@ import {
 import {
   reviewAsaasAccessAfterPayment,
 } from "./asaasPaymentAccessReviewService.js";
+
+// SERVIU_PIX_WORKER_V1
+import { syncAsaasPixMonthlyWebhook } from "./asaasPixMonthlyWebhookSyncService.js";
 
 /* =====================================================
    TIPOS
@@ -62,7 +67,7 @@ async function markEventProcessed(
 }
 
 /* =====================================================
-   LOCALIZAR COBRANÇAS AVULSAS
+   LOCALIZAR COBRANÃ‡AS AVULSAS
 ===================================================== */
 
 async function findManualCharges(
@@ -92,7 +97,7 @@ async function findManualCharges(
 }
 
 /* =====================================================
-   VERIFICAR VÍNCULO RECORRENTE LOCAL
+   VERIFICAR VÃNCULO RECORRENTE LOCAL
 ===================================================== */
 
 async function hasLocalRecurringPayment(
@@ -156,12 +161,14 @@ export async function recoverPendingAsaasWebhooks():
 
      Recupera somente:
      - Pagamentos recorrentes conhecidos;
-     - Cobranças manuais do administrador.
+     - CobranÃ§as manuais do administrador.
 
-     Eventos sem vínculo confiável continuam
-     armazenados para análise.
+     Eventos sem vÃ­nculo confiÃ¡vel continuam
+     armazenados para anÃ¡lise.
   ===================================================== */
 
+  const productionPixOwner=productionPixPilotOwner();
+  const pixEnabled=(process.env.ASAAS_ENV==="sandbox" && process.env.ASAAS_PIX_MONTHLY_CREATION_ENABLED==="true") || productionPixOwner!==null;
   const pending = await pool.query<PendingEvent>(
     `
     SELECT
@@ -183,6 +190,7 @@ export async function recoverPendingAsaasWebhooks():
     FROM asaas_webhook_events e
 
     WHERE e.processed_at IS NULL
+      AND (${legacyPaymentAllowed("e")})
 
       AND e.event_name IN (
         'PAYMENT_CREATED',
@@ -229,6 +237,24 @@ export async function recoverPendingAsaasWebhooks():
             AND s.asaas_subscription_id IS NOT NULL
         )
 
+        -- PIX mensal: reconhecer reservas vinculadas a pagamentos avulsos.
+        OR EXISTS (
+          SELECT 1
+          FROM payments p
+          JOIN subscriptions s ON s.id = p.subscription_id
+          WHERE $1::boolean = TRUE
+            AND ($2::uuid IS NULL OR (p.owner_user_id=$2::uuid
+              AND s.status IN ('PENDING','ACTIVE','OVERDUE')
+              AND p.gateway_response->>'stage'='LINKED'
+              AND p.gateway_payment_id=e.payload->'payment'->>'id'))
+            AND s.asaas_subscription_id IS NULL
+            AND p.gateway_provider = 'ASAAS'
+            AND p.gateway_response ->> 'origin' = 'SERVIU_PIX_MONTHLY_V1'
+            AND (
+              p.gateway_payment_id = e.payload -> 'payment' ->> 'id'
+              OR p.id::text = e.payload -> 'payment' ->> 'externalReference'
+            )
+        )
         OR EXISTS (
           SELECT 1
           FROM admin_manual_charges m
@@ -246,10 +272,17 @@ export async function recoverPendingAsaasWebhooks():
         )
       )
 
-    ORDER BY e.created_at ASC
+    ORDER BY CASE WHEN $2::uuid IS NOT NULL AND EXISTS(
+      SELECT 1 FROM payments pp WHERE pp.owner_user_id=$2::uuid
+        AND pp.gateway_response->>'origin'='SERVIU_PIX_MONTHLY_V1'
+        AND pp.gateway_payment_id=e.payload->'payment'->>'id'
+    ) THEN 1 ELSE 0 END, e.created_at ASC
 
     LIMIT 25
     `,
+    [
+      pixEnabled, productionPixOwner,
+    ],
   );
 
   /* =====================================================
@@ -270,7 +303,7 @@ export async function recoverPendingAsaasWebhooks():
   for (const event of pending.rows) {
     try {
       /* =============================================
-         4.1. IDENTIFICAR COBRANÇA MANUAL ASAAS
+         4.1. IDENTIFICAR COBRANÃ‡A MANUAL ASAAS
       ============================================= */
 
       const manualCharges =
@@ -283,7 +316,7 @@ export async function recoverPendingAsaasWebhooks():
         result.deferred++;
 
         console.warn(
-          "[ASAAS RECOVERY] Cobrança manual ambígua:",
+          "[ASAAS RECOVERY] CobranÃ§a manual ambÃ­gua:",
           event.payment_id,
         );
 
@@ -293,7 +326,7 @@ export async function recoverPendingAsaasWebhooks():
       const manual = manualCharges[0];
 
       /* =============================================
-         4.2. PROCESSAR COBRANÇA MANUAL
+         4.2. PROCESSAR COBRANÃ‡A MANUAL
       ============================================= */
 
       if (manual) {
@@ -301,19 +334,19 @@ export async function recoverPendingAsaasWebhooks():
           result.deferred++;
           continue;
         }
-        // Cobrança manual não pode ser recorrente.
+        // CobranÃ§a manual nÃ£o pode ser recorrente.
         if (event.asaas_subscription_id) {
           result.deferred++;
 
           console.warn(
-            "[ASAAS RECOVERY] Cobrança manual com assinatura:",
+            "[ASAAS RECOVERY] CobranÃ§a manual com assinatura:",
             event.payment_id,
           );
 
           continue;
         }
 
-        // Não associar pagamentos a vínculos
+        // NÃ£o associar pagamentos a vÃ­nculos
         // diferentes dos registrados no banco.
         if (
           manual.asaas_payment_id !==
@@ -322,14 +355,14 @@ export async function recoverPendingAsaasWebhooks():
           result.deferred++;
 
           console.warn(
-            "[ASAAS RECOVERY] Aguardando vínculo manual:",
+            "[ASAAS RECOVERY] Aguardando vÃ­nculo manual:",
             event.payment_id,
           );
 
           continue;
         }
 
-        // Confirma situação atual diretamente
+        // Confirma situaÃ§Ã£o atual diretamente
         // na API do Asaas.
         const sync =
           await syncAdminAsaasManualChargeById(
@@ -340,7 +373,7 @@ export async function recoverPendingAsaasWebhooks():
           result.deferred++;
 
           console.warn(
-            "[ASAAS RECOVERY] Cobrança manual em revisão:",
+            "[ASAAS RECOVERY] CobranÃ§a manual em revisÃ£o:",
             event.payment_id,
           );
 
@@ -364,6 +397,47 @@ export async function recoverPendingAsaasWebhooks():
          4.3. IDENTIFICAR PAGAMENTO RECORRENTE
       ============================================= */
 
+      // SERVIU_PIX_WORKER_V1: fluxo isolado, somente Sandbox.
+      // Nao altera assinaturas nem concede acesso ao restaurante.
+      if (
+        pixEnabled &&
+        !event.asaas_subscription_id &&
+        !event.checkout_id
+      ) {
+        const pixCandidates = await pool.query<{ id: string }>(`
+          SELECT p.id
+          FROM payments p
+          JOIN subscriptions s ON s.id = p.subscription_id
+          WHERE s.asaas_subscription_id IS NULL
+            AND ($3::uuid IS NULL OR (p.owner_user_id=$3::uuid
+              AND s.status IN ('PENDING','ACTIVE','OVERDUE')
+              AND p.gateway_response->>'stage'='LINKED' AND p.gateway_payment_id=$1))
+            AND p.gateway_provider = 'ASAAS'
+            AND p.gateway_response ->> 'origin' = 'SERVIU_PIX_MONTHLY_V1'
+            AND (
+              p.gateway_payment_id = $1
+              OR p.id::text = $2
+            )
+          LIMIT 2
+        `, [event.payment_id, event.external_reference, productionPixOwner]);
+
+        if (pixCandidates.rows.length > 1) {
+          result.deferred++;
+          console.warn("[ASAAS RECOVERY] PIX ambiguo:", event.payment_id);
+          continue;
+        }
+        if (pixCandidates.rows.length === 1) {
+          const pix = await syncAsaasPixMonthlyWebhook(event.event_id, event.payment_id);
+          if (pix.decision === "PROCESSED" || pix.decision === "ALREADY_PROCESSED") {
+            result.processed++;
+            console.log(`[ASAAS RECOVERY] PIX OK: ${event.event_name} / ${event.payment_id}`);
+          } else {
+            result.deferred++;
+            console.warn(`[ASAAS RECOVERY] PIX ${pix.decision}:`, "reason" in pix ? pix.reason : "Sem detalhes");
+          }
+          continue;
+        }
+      }
       const isRecurring =
         await hasLocalRecurringPayment(
           event.payment_id,
@@ -375,7 +449,7 @@ export async function recoverPendingAsaasWebhooks():
         result.deferred++;
 
         console.warn(
-          "[ASAAS RECOVERY] Pagamento sem vínculo:",
+          "[ASAAS RECOVERY] Pagamento sem vÃ­nculo:",
           event.payment_id,
         );
 
@@ -383,7 +457,7 @@ export async function recoverPendingAsaasWebhooks():
       }
 
       /* =============================================
-         4.4. CONCILIAR ASSINATURA, SE NECESSÁRIO
+         4.4. CONCILIAR ASSINATURA, SE NECESSÃRIO
       ============================================= */
 
       const existingSubscription =
@@ -430,12 +504,12 @@ export async function recoverPendingAsaasWebhooks():
         /* ===========================================
            4.7. REAVALIAR ACESSO FINANCEIRO
 
-           Somente após pagamento confirmado.
+           Somente apÃ³s pagamento confirmado.
 
-           O serviço respeita a configuração:
+           O serviÃ§o respeita a configuraÃ§Ã£o:
            ASAAS_BILLING_ACCESS_ENFORCEMENT
 
-           Uma falha na reavaliação não desfaz
+           Uma falha na reavaliaÃ§Ã£o nÃ£o desfaz
            o pagamento registrado anteriormente.
         =========================================== */
 
@@ -450,7 +524,7 @@ export async function recoverPendingAsaasWebhooks():
             );
           } catch (error) {
             console.error(
-              "[ASAAS RECOVERY] Falha na reavaliação de acesso:",
+              "[ASAAS RECOVERY] Falha na reavaliaÃ§Ã£o de acesso:",
               {
                 paymentId: sync.paymentId,
                 error,
@@ -466,7 +540,7 @@ export async function recoverPendingAsaasWebhooks():
         result.deferred++;
 
         console.log(
-          `[ASAAS RECOVERY] Pendente: ${event.payment_id} - ${sync.reason ?? "sem conciliação"}`,
+          `[ASAAS RECOVERY] Pendente: ${event.payment_id} - ${sync.reason ?? "sem conciliaÃ§Ã£o"}`,
         );
       }
     } catch (error) {
@@ -474,7 +548,7 @@ export async function recoverPendingAsaasWebhooks():
          4.9. FALHA NO PROCESSAMENTO
 
          O evento permanece pendente para
-         uma próxima tentativa.
+         uma prÃ³xima tentativa.
       ============================================= */
 
       result.errors++;
@@ -487,7 +561,7 @@ export async function recoverPendingAsaasWebhooks():
   }
 
   /* =====================================================
-     5. RETORNAR RESUMO DA RECUPERAÇÃO
+     5. RETORNAR RESUMO DA RECUPERAÃ‡ÃƒO
   ===================================================== */
 
   return result;

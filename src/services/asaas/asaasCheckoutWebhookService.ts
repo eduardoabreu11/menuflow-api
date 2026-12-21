@@ -1,3 +1,4 @@
+import {legacyCheckoutAllowed} from './asaasPaymentMethodLegacyIsolation.js';
 import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 import { scheduleAsaasCheckoutFastReconciliation } from "./asaasCheckoutFastReconciliationService.js";
 
@@ -211,6 +212,7 @@ export async function processAsaasCheckoutWebhookService(
         asaas_customer_id
       FROM asaas_checkout_sessions
       WHERE asaas_checkout_id = $1
+            AND (${legacyCheckoutAllowed("asaas_checkout_sessions")})
       FOR UPDATE
       `,
       [event.checkout.id],
@@ -252,6 +254,7 @@ export async function processAsaasCheckoutWebhookService(
           WHERE id = $1::uuid
             AND status = 'CREATING'
             AND asaas_checkout_id IS NULL
+            AND (${legacyCheckoutAllowed('asaas_checkout_sessions')})
             AND NOT EXISTS (
               SELECT 1
               FROM asaas_checkout_sessions other
@@ -285,6 +288,7 @@ export async function processAsaasCheckoutWebhookService(
               asaas_customer_id
             FROM asaas_checkout_sessions
             WHERE asaas_checkout_id = $1
+            AND (${legacyCheckoutAllowed("asaas_checkout_sessions")})
             FOR UPDATE
             `,
             [event.checkout.id],

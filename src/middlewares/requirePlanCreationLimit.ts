@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { pool } from "../database/database.js";
 import { AppError } from "../utils/AppError.js";
+import { pixEntitlementProof, PIX_IDENTIFIED, pixEntitlementEnabled } from "../services/asaas/asaasPixMonthlyAccessPolicy.js";
 
 /**
  * Limites do plano aplicados no servidor. O MASTER não sofre restrições.
@@ -28,8 +29,9 @@ export function requirePlanCreationLimit(resource: Resource) {
         FROM subscriptions s
         JOIN plans p ON LOWER(TRIM(p.name)) = LOWER(TRIM(s.plan_name))
         WHERE s.owner_user_id = $1 AND s.status = 'ACTIVE'
+          AND (NOT (${PIX_IDENTIFIED}) OR ($2::boolean AND ${pixEntitlementProof()}))
         ORDER BY s.created_at DESC LIMIT 1
-      `, [ownerId]);
+      `, [ownerId, pixEntitlementEnabled()]);
 
       if (resource === "restaurant") {
         const count = await pool.query<{ total: string }>(

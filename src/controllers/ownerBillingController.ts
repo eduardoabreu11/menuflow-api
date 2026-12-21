@@ -1,7 +1,8 @@
-
+import {panelEnabled} from "../services/asaas/asaasPaymentMethodPanel.js";
 import type { Request, Response } from "express";
 
 import { pool } from "../database/database.js";
+import { OWNER_PAYMENT_VISIBLE_SQL } from "../services/asaas/asaasOwnerBillingHistoryVisibility.js";
 import { validateAsaasCheckoutLink } from "../services/asaas/asaasCheckoutLink.js";
 import { AppError } from "../utils/AppError.js";
 import { cancelPendingOwnerCheckoutService } from "../services/asaas/asaasOwnerCheckoutCancellationService.js";
@@ -19,6 +20,8 @@ type OwnerPaymentRow = {
   gateway_invoice_url: string | null;
   gateway_payment_url: string | null;
   paid_at: Date | null;
+  is_pix: boolean;
+  is_pix_initial: boolean;
 };
 
 export async function listMyBillingPaymentsController(
@@ -48,7 +51,9 @@ export async function listMyBillingPaymentsController(
       p.gateway_payment_id,
       p.gateway_invoice_url,
       p.gateway_payment_url,
-      p.paid_at
+      p.paid_at,
+      COALESCE(p.gateway_response ->> 'origin' = 'SERVIU_PIX_MONTHLY_V1', false) AS is_pix,
+      COALESCE(p.gateway_response ->> 'origin' = 'SERVIU_PIX_MONTHLY_V1' AND p.gateway_response ? 'initialPlanId', false) AS is_pix_initial
 
     FROM payments p
 
@@ -62,6 +67,7 @@ export async function listMyBillingPaymentsController(
     WHERE s.owner_user_id = $1
       AND p.owner_user_id = $1
       AND p.gateway_provider = 'ASAAS'
+      AND ${OWNER_PAYMENT_VISIBLE_SQL}
 
     ORDER BY
       p.due_date DESC,
@@ -82,6 +88,8 @@ export async function listMyBillingPaymentsController(
     status: payment.status,
     gateway_status: payment.gateway_status,
     paid_at: payment.paid_at,
+    is_pix: payment.is_pix,
+    is_pix_initial: payment.is_pix_initial,
 
     payment_url:
       payment.gateway_invoice_url ??
@@ -159,7 +167,7 @@ export async function listMyBillingPaymentsController(
   }));
 
   const allEntries = [
-    ...payments.map((payment) => ({ ...payment, entry_type: "RECURRING" as const })),
+    ...payments.map((payment) => ({ ...payment, entry_type: payment.is_pix ? (payment.is_pix_initial ? "PIX_INITIAL" as const : "PIX_MONTHLY" as const) : "RECURRING" as const })),
     ...checkoutEntries,
   ].sort((a, b) => {
     const dateA = a.paid_at ? new Date(a.paid_at).getTime() : new Date(a.due_date).getTime();
@@ -209,8 +217,9 @@ export async function getOwnerPendingCheckoutController(req: Request, res: Respo
     FROM asaas_checkout_sessions
     WHERE owner_user_id = $1 AND status = 'PENDING'
       AND expires_at > NOW() AND asaas_checkout_id IS NOT NULL
+      AND (NOT $2::boolean OR subscription_id IS NULL)
     ORDER BY created_at DESC LIMIT 1
-  `, [ownerId]);
+  `, [ownerId, panelEnabled(ownerId)]);
   const c = result.rows[0];
   return res.json({checkout: c ? {
     session_id: c.id, plan_id: c.plan_id, amount: c.amount, expires_at: c.expires_at,

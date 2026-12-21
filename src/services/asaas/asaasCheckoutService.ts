@@ -13,6 +13,7 @@ import { AppError } from "../../utils/AppError.js";
 import { asaasRequest, AsaasRejectedRequestError } from "./asaasClient.js";
 import { validateAsaasCheckoutLink } from "./asaasCheckoutLink.js";
 import { getFirstAsaasBillingDate } from "./asaasFirstBillingDate.js";
+import { isPixOnboardingPilot, withPixPilotOwnerLock } from "./asaasPixMonthlyOnboardingService.js";
 
 /* =========================================================
    TIPOS
@@ -141,9 +142,7 @@ function ensureCheckoutEnvironment() {
    CRIAR CHECKOUT DE ASSINATURA MENSAL
 ========================================================= */
 
-export async function createAsaasSubscriptionCheckoutService(
-  data: CreateCheckoutInput,
-) {
+async function createCardCheckout(data: CreateCheckoutInput) {
   // Exige correspondencia entre ambiente e URL do Asaas.
   ensureCheckoutEnvironment();
 
@@ -311,4 +310,14 @@ export async function createAsaasSubscriptionCheckoutService(
     amount,
     reused: false,
   };
+}
+
+// Production and non-pilot owners continue on the original checkout path.
+export async function createAsaasSubscriptionCheckoutService(data: CreateCheckoutInput) {
+  if (!isPixOnboardingPilot(data.ownerUserId)) return createCardCheckout(data);
+  return withPixPilotOwnerLock(data.ownerUserId, async (client) => {
+    const existing = await client.query("SELECT 1 FROM subscriptions WHERE owner_user_id=$1 AND status<>'CANCELED' LIMIT 1", [data.ownerUserId]);
+    if (existing.rowCount) throw new AppError("Proprietario ja possui assinatura", 409);
+    return createCardCheckout(data);
+  });
 }

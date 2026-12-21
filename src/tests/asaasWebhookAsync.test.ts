@@ -4,6 +4,8 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 // Testes unitarios: nenhuma conexao com PostgreSQL ou chamada ao Asaas.
 const mocks = vi.hoisted(() => ({
   recordPayment: vi.fn(),
+  changeOwner: vi.fn(),
+  changeReceipt: vi.fn(),
   markPaymentProcessed: vi.fn(),
   processCheckout: vi.fn(),
   recordSubscription: vi.fn(),
@@ -12,6 +14,11 @@ const mocks = vi.hoisted(() => ({
   syncManualCharge: vi.fn(),
   reviewAccess: vi.fn(),
   poolQuery: vi.fn(),
+}));
+
+vi.mock("../services/asaas/asaasPaymentMethodAutomation.js",()=>({
+  configuredPaymentMethodWebhookOwner:mocks.changeOwner,
+  recordPaymentMethodWebhook:mocks.changeReceipt,
 }));
 
 vi.mock("../database/database.js", () => ({
@@ -96,6 +103,40 @@ describe("Webhook financeiro Asaas - fluxo assincrono", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it("encaminha recibo de troca autenticado sem executar fluxo financeiro generico",async()=>{
+    mocks.changeOwner.mockReturnValue("owner-piloto");
+    mocks.changeReceipt.mockResolvedValue({received:true,payment_method_change:true,pending_reconciliation:true});
+    const {res,status,json}=responseMock();
+    await handleAsaasWebhook(requestForPayment(),res);
+    expect(status).toHaveBeenCalledWith(200);
+    expect(json).toHaveBeenCalledWith(expect.objectContaining({payment_method_change:true}));
+    expect(mocks.recordPayment).not.toHaveBeenCalled();
+    expect(mocks.reconcilePayment).not.toHaveBeenCalled();
+    expect(mocks.syncRecurring).not.toHaveBeenCalled();
+  });
+  it("checkout de troca nao passa pelo handler de contratacao inicial",async()=>{
+    mocks.changeOwner.mockReturnValue("owner-piloto");
+    mocks.changeReceipt.mockResolvedValue({received:true,payment_method_change:true,pending_reconciliation:true});
+    const req=requestForPayment();
+    req.body={id:"evt_checkout",event:"CHECKOUT_PAID",checkout:{id:"checkout_piloto",externalReference:"local"}};
+    const {res,status}=responseMock();
+    await handleAsaasWebhook(req,res);
+    expect(status).toHaveBeenCalledWith(200);expect(mocks.processCheckout).not.toHaveBeenCalled();
+  });
+  it("nao encaminha recibo de troca sem token valido",async()=>{
+    mocks.changeOwner.mockReturnValue("owner-piloto");
+    await expect(handleAsaasWebhook(requestForPayment("invalido"),responseMock().res)).rejects.toThrow();
+    expect(mocks.changeReceipt).not.toHaveBeenCalled();
+    expect(mocks.recordPayment).not.toHaveBeenCalled();
+  });
+  it("evento nao pertencente ao piloto segue o handler existente",async()=>{
+    mocks.changeOwner.mockReturnValue("owner-piloto");
+    mocks.changeReceipt.mockResolvedValue(null);
+    const {res}=responseMock();
+    await handleAsaasWebhook(requestForPayment(),res);
+    expect(mocks.recordPayment).toHaveBeenCalledTimes(1);
   });
 
   it("responde 200 depois do registro sem chamar conciliacao ou API Asaas", async () => {

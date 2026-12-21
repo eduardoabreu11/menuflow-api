@@ -1,3 +1,4 @@
+import {legacyCheckoutAllowed} from './asaasPaymentMethodLegacyIsolation.js';
 import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 import { pool } from "../../database/database.js";
 import {
@@ -54,7 +55,7 @@ export async function recoverPendingAsaasCheckoutWebhooks():
         EXISTS (
           SELECT 1
           FROM asaas_checkout_sessions c
-          WHERE c.asaas_checkout_id =
+          WHERE (${legacyCheckoutAllowed("c")}) AND c.asaas_checkout_id =
             e.payload -> 'checkout' ->> 'id'
             AND c.id::text =
               e.payload -> 'checkout' ->> 'externalReference'
@@ -62,7 +63,7 @@ export async function recoverPendingAsaasCheckoutWebhooks():
         OR EXISTS (
           SELECT 1
           FROM asaas_checkout_sessions c
-          WHERE c.status = 'CREATING'
+          WHERE (${legacyCheckoutAllowed('c')}) AND c.status = 'CREATING'
             AND c.asaas_checkout_id IS NULL
             AND c.id::text =
               e.payload -> 'checkout' ->> 'externalReference'

@@ -1,4 +1,6 @@
+import {getOwnerPaymentMethodController,actOwnerPaymentMethodController} from "../controllers/ownerPaymentMethodController.js";
 import { Router } from "express";
+import { startOwnerPixCheckoutController, getOwnerCurrentPixPaymentController, getOwnerPixAvailabilityController, cancelOwnerInitialPixCheckoutController } from "../controllers/ownerPixBillingController.js";
 import { adminManualChargesRouter } from "./adminManualChargesRoutes.js";
 
 import { authMiddleware } from "../config/jwt.js";
@@ -359,6 +361,48 @@ router.post(
   authMiddleware,
   requireRole("RESTAURANT_OWNER"),
   asyncHandler(cancelOwnerPendingCheckoutController),
+);
+
+router.post(
+  "/billing/pix/checkout",
+  authMiddleware,
+  requireRole("RESTAURANT_OWNER"),
+  asyncHandler(startOwnerPixCheckoutController),
+);
+
+router.get(
+  "/billing/payment-method",
+  authMiddleware,
+  requireRole("RESTAURANT_OWNER"),
+  asyncHandler(getOwnerPaymentMethodController),
+);
+
+router.post(
+  "/billing/payment-method",
+  authMiddleware,
+  requireRole("RESTAURANT_OWNER"),
+  asyncHandler(actOwnerPaymentMethodController),
+);
+
+router.get(
+  "/billing/pix/availability",
+  authMiddleware,
+  requireRole("RESTAURANT_OWNER"),
+  asyncHandler(getOwnerPixAvailabilityController),
+);
+
+router.get(
+  "/billing/pix/current",
+  authMiddleware,
+  requireRole("RESTAURANT_OWNER"),
+  asyncHandler(getOwnerCurrentPixPaymentController),
+);
+
+router.post(
+  "/billing/pix/cancel",
+  authMiddleware,
+  requireRole("RESTAURANT_OWNER"),
+  asyncHandler(cancelOwnerInitialPixCheckoutController),
 );
 
 router.post(

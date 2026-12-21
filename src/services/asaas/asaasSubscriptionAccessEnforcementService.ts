@@ -1,3 +1,4 @@
+import {noActiveMethodChangeLocked} from './asaasPaymentMethodLegacyIsolation.js';
 import { pool } from "../../database/database.js";
 
 import {
@@ -69,6 +70,10 @@ function isApplicableDecision(
 function hasConsistentRestaurantState(
   restaurant: RestaurantAccessRow,
 ): boolean {
+  // Soft-deleted restaurants are not operating and may retain old markers.
+  // Both UPDATE statements below deliberately exclude INACTIVE.
+  if (restaurant.status === "INACTIVE") return true;
+
   const hasAdminBlock = restaurant.admin_blocked_at !== null;
   const hasBillingBlock = restaurant.billing_blocked_at !== null;
 
@@ -230,6 +235,10 @@ if (
     }
 
     const ownerUserId = ownerResult.rows[0]!.owner_user_id;
+    if(!await noActiveMethodChangeLocked(client,ownerUserId)){
+      await client.query("ROLLBACK"); transactionOpen=false;
+      return requiresReview(freshEvaluation,"Troca de metodo em conciliacao");
+    }
 
     // Trava assinatura e checkout da contratação.
     // Não exige que s.restaurant_id exista ou coincida com c.restaurant_id.
@@ -327,7 +336,7 @@ if (
 
       subscriptionChanged = (subscriptionUpdate.rowCount ?? 0) > 0;
 
-      // Bloqueia TODOS os restaurantes do proprietário e preserva
+      // Bloqueia os restaurantes operacionais do proprietário e preserva
       // admin_blocked_at, inclusive os já bloqueados pelo MASTER.
       const restaurantUpdate = await client.query(
         `

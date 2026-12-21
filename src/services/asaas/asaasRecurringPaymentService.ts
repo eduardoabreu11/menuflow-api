@@ -1,3 +1,5 @@
+import {legacyPaymentAllowedLocked} from './asaasPaymentMethodLegacyIsolation.js';
+import { classifyAsaasDeletion } from "./asaasDeletedPaymentPolicy.js";
 import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 import { pool } from "../../database/database.js";
 
@@ -7,6 +9,7 @@ type AsaasPayment = {
   checkoutSession?: string | null;
   customer: string;
   status: string;
+  deleted?: boolean;
   value: number;
   dueDate: string;
   originalDueDate?: string | null;
@@ -138,6 +141,7 @@ async function asaasGet<T>(path: string): Promise<T> {
 export async function syncAsaasRecurringPayment(
   paymentId: string,
   eventId?: string,
+  options?: { onlyDeletedLocalId: string },
 ): Promise<RecurringSyncResult> {
   if (!/^pay_[A-Za-z0-9_]+$/.test(paymentId)) {
     throw new Error("ID de cobrança Asaas inválido");
@@ -189,7 +193,11 @@ export async function syncAsaasRecurringPayment(
      IDENTIFICAR STATUS LOCAL
   ===================================================== */
 
-  const localStatus = paymentStatus(payment.status);
+  const deletion = classifyAsaasDeletion(payment);
+  if (deletion === 'REVIEW' || (options && deletion !== 'DELETED_UNPAID')) {
+    return {handled:true,processed:false,reason:'Exclusao nao comprovada ou contraditoria'};
+  }
+  const localStatus = deletion === 'DELETED_UNPAID' ? 'CANCELED' : paymentStatus(payment.status);
 
   if (!localStatus) {
     return {
@@ -222,6 +230,7 @@ export async function syncAsaasRecurringPayment(
     checkoutSession: payment.checkoutSession ?? null,
     customer: payment.customer,
     status: payment.status,
+    deleted: payment.deleted === true || payment.status === "DELETED",
     value: payment.value,
     dueDate: payment.dueDate,
     originalDueDate: payment.originalDueDate ?? null,
@@ -326,6 +335,10 @@ export async function syncAsaasRecurringPayment(
     }
 
     const local = linked.rows[0]!;
+    if(!await legacyPaymentAllowedLocked(client,local.owner_user_id,payment.id)){
+      await client.query("COMMIT");
+      return {handled:true,processed:false,reason:"Pagamento protegido pela troca de metodo"};
+    }
 
     /* =====================================================
        VALIDAR VALOR E CHECKOUT
@@ -341,6 +354,40 @@ export async function syncAsaasRecurringPayment(
       throw new Error(
         "Cobrança não corresponde à assinatura local",
       );
+    }
+
+    // A confirmed remote deletion must release ONLY that existing unpaid
+    // local charge. Do not create a canceled record, touch a paid charge,
+    // change the subscription's due date or call the gateway to delete.
+    if (deletion === 'DELETED_UNPAID') {
+      const deleted = await client.query<{id:string}>(`
+        UPDATE payments SET status='CANCELED', gateway_status='DELETED',
+          gateway_response=COALESCE(gateway_response,'{}'::jsonb) || $6::jsonb,
+          gateway_updated_at=NOW(), updated_at=NOW()
+        WHERE subscription_id=$1 AND owner_user_id=$2 AND gateway_payment_id=$3
+          AND gateway_provider='ASAAS' AND due_date=$4::date AND amount=$5::numeric
+          AND paid_at IS NULL AND status IN ('PENDING','OVERDUE')
+          AND gateway_status IN ('PENDING','OVERDUE','DELETED')
+          AND ($7::uuid IS NULL OR id=$7::uuid)
+        RETURNING id`, [local.id,local.owner_user_id,payment.id,billingDueDate,
+          payment.value,JSON.stringify(gatewaySnapshot),options?.onlyDeletedLocalId ?? null]);
+      const existing = deleted.rows[0] ?? (await client.query<{id:string}>(`
+        SELECT id FROM payments WHERE subscription_id=$1 AND owner_user_id=$2
+          AND gateway_payment_id=$3 AND gateway_provider='ASAAS' AND due_date=$4::date
+          AND amount=$5::numeric AND paid_at IS NULL AND status='CANCELED'
+          AND gateway_status='DELETED' AND gateway_response->>'deleted'='true'
+          AND ($6::uuid IS NULL OR id=$6::uuid)
+        FOR UPDATE`,[local.id,local.owner_user_id,payment.id,billingDueDate,payment.value,
+          options?.onlyDeletedLocalId ?? null])).rows[0];
+      if (!existing) {
+        await client.query('ROLLBACK');
+        return {handled:true,processed:false,reason:'Exclusao sem cobranca local nao paga compativel'};
+      }
+      if(eventId) await client.query(
+        'UPDATE asaas_webhook_events SET processed_at=NOW() WHERE event_id=$1 AND processed_at IS NULL',
+        [eventId]);
+      await client.query('COMMIT');
+      return {handled:true,processed:true,paymentId:existing.id,status:'CANCELED'};
     }
 
     /* =====================================================

@@ -1,3 +1,4 @@
+import { configuredPaymentMethodWebhookOwner, recordPaymentMethodWebhook } from "../services/asaas/asaasPaymentMethodAutomation.js";
 import { getAsaasAccessBaseUrl } from "../services/asaas/asaasAccessEnvironment.js";
 import { scheduleAsaasCheckoutFastReconciliation } from "../services/asaas/asaasCheckoutFastReconciliationService.js";
 
@@ -99,6 +100,14 @@ export async function handleAsaasWebhook(
     typeof req.body?.event === "string"
       ? req.body.event
       : "";
+
+  // A troca de metodo tem sua propria prova financeira; a inbox comum
+  // nao deve marcar o checkout como PAID nem reconciliar a recorrencia cedo.
+  const changeOwner = configuredPaymentMethodWebhookOwner();
+  if (changeOwner) {
+    const receipt = await recordPaymentMethodWebhook(pool, changeOwner, req.body);
+    if (receipt) return res.status(200).json(receipt);
+  }
 
   /* =====================================================
      CHECKOUT RECORRENTE

@@ -12,6 +12,15 @@ const INTERVAL_MS = 5 * 60 * 1000;
 const BATCH_SIZE = 10;
 const once = process.argv.includes("--once");
 
+// Explicit, fail-closed Sandbox-only scope for the periodic pilot.
+const pilotArgs = process.argv.filter((arg) => arg.startsWith("--sandbox-pilot"));
+const pilotArg = pilotArgs[0];
+if (pilotArgs.length > 1 || (pilotArg !== undefined &&
+    !/^--sandbox-pilot-subscription=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pilotArg))) {
+  throw new Error("Escopo do piloto invalido");
+}
+const pilotSubscriptionId = pilotArg?.split("=")[1]?.toLowerCase() ?? null;
+
 type SubscriptionCandidate = {
   id: string;
   asaas_subscription_id: string;
@@ -79,6 +88,9 @@ async function findSubscriptionCandidates(
           AND c.asaas_checkout_id IS NOT NULL
       )
 
+      AND ($3::uuid IS NULL OR (
+        s.id = $3::uuid AND s.billing_pause_state = 'RUNNING'
+      ))
       AND (
         $1::uuid IS NULL
         OR s.id > $1::uuid
@@ -91,6 +103,7 @@ async function findSubscriptionCandidates(
     [
       afterId,
       BATCH_SIZE,
+      pilotSubscriptionId,
     ],
   );
 
@@ -169,6 +182,9 @@ async function runBillingAccessCheck(): Promise<WorkerResult | null> {
     ================================================= */
 
     for (const subscription of candidates) {
+      if (pilotSubscriptionId !== null && subscription.id !== pilotSubscriptionId) {
+        throw new Error("Candidato fora do escopo do piloto");
+      }
       lastSubscriptionId = subscription.id;
 
       summary.examined++;
@@ -202,6 +218,8 @@ async function runBillingAccessCheck(): Promise<WorkerResult | null> {
           {
             subscriptionId: subscription.id,
             decision: access.decision,
+            paymentId: access.paymentId,
+            dueDate: access.dueDate,
             applied: access.applied,
             subscriptionChanged:
               access.subscriptionChanged,
@@ -260,6 +278,24 @@ const workerEnabled =
   "true";
 
 async function startBillingAccessWorker(): Promise<void> {
+  if (pilotSubscriptionId !== null) {
+    if (once || !workerEnabled ||
+        process.env.ASAAS_ENV !== "sandbox" ||
+        process.env.DB_NAME !== "serviu_dev" ||
+        !["localhost", "127.0.0.1", "::1"].includes(process.env.DB_HOST ?? "") ||
+        (process.env.ASAAS_BASE_URL || "https://api-sandbox.asaas.com/v3").replace(/\/+$/, "") !== "https://api-sandbox.asaas.com/v3") {
+      throw new Error("Piloto exige worker periodico Sandbox e serviu_dev local");
+    }
+    const context = await pool.query<{ db: string; host: string; schema_name: string }>(
+      "SELECT current_database() db,host(inet_server_addr()) host,current_schema() schema_name",
+    );
+    const row = context.rows[0];
+    if (!row || row.db !== "serviu_dev" || !["127.0.0.1", "::1"].includes(row.host) ||
+        row.schema_name !== "public") {
+      throw new Error("Banco efetivo do piloto nao autorizado");
+    }
+    console.log("[ASAAS BILLING] Escopo Sandbox:", pilotSubscriptionId);
+  }
   if (!workerEnabled && !once) {
     console.log("[ASAAS BILLING] Worker desativado");
     return;

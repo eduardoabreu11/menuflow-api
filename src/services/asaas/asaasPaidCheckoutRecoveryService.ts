@@ -1,3 +1,4 @@
+import {legacyCheckoutAllowed} from './asaasPaymentMethodLegacyIsolation.js';
 import { getAsaasAccessBaseUrl } from "./asaasAccessEnvironment.js";
 import { pool } from "../../database/database.js";
 
@@ -42,7 +43,7 @@ export async function recoverPaidAsaasCheckouts():
 
     FROM asaas_checkout_sessions c
 
-    WHERE c.status = 'PAID'
+    WHERE (${legacyCheckoutAllowed('c')}) AND c.status = 'PAID'
       AND c.asaas_checkout_id IS NOT NULL
 
       AND EXISTS (

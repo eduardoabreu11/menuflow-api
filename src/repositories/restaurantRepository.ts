@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 
 import { pool } from "../database/database.js";
 import { AppError } from "../utils/AppError.js";
+import { pixEntitlementProof, pixEntitlementEnabled } from "../services/asaas/asaasPixMonthlyAccessPolicy.js";
 
 /* =====================================================
    TIPOS
@@ -311,7 +312,17 @@ export async function createRestaurant(
           [data.owner_user_id],
         );
 
-      const plan = planResult.rows[0];
+      let plan = planResult.rows[0];
+      // PIX must prove the applied current period inside the owner lock. Card query unchanged.
+      if (!plan && pixEntitlementEnabled()) {
+        const pix = await client.query<OwnerPlanRow>(`
+          SELECT p.max_restaurants FROM subscriptions s
+          JOIN plans p ON LOWER(TRIM(p.name))=LOWER(TRIM(s.plan_name))
+          WHERE s.owner_user_id=$1 AND s.status='ACTIVE' AND ${pixEntitlementProof()}
+          LIMIT 2
+        `, [data.owner_user_id]);
+        if (pix.rows.length===1) plan=pix.rows[0];
+      }
 
       if (!plan) {
         throw new AppError(

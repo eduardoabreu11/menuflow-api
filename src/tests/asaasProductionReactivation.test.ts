@@ -101,7 +101,14 @@ describe("Reativacao financeira Asaas Production", () => {
         admin_blocked_at: new Date(),
         billing_blocked_at: new Date(),
       },
+      {
+        id: "rest_inativo",
+        status: "INACTIVE",
+        admin_blocked_at: new Date(),
+        billing_blocked_at: new Date(),
+      },
     ];
+    const inactiveBefore = { ...restaurants[2]! };
 
     const clientQuery = vi.fn(async (sql: string) => {
       if (sql.includes("pg_try_advisory_lock")) {
@@ -112,6 +119,7 @@ describe("Reativacao financeira Asaas Production", () => {
         return { rows: [{ released: true }], rowCount: 1 };
       }
 
+      if(sql.includes("asaas_payment_method_changes")&&sql.includes("AS allowed"))return {rows:[{allowed:true}],rowCount:1};
       if (sql.includes("SELECT u.id AS owner_user_id")) {
         return { rows: [{ owner_user_id: "owner_1" }], rowCount: 1 };
       }
@@ -197,6 +205,7 @@ describe("Reativacao financeira Asaas Production", () => {
     expect(restaurants[1]!.billing_blocked_at).toBeNull();
 
     expect(changes).toBe(3);
+    expect(restaurants[2]).toEqual(inactiveBefore);
 
     // O mesmo pagamento não deve provocar novas alterações.
     await reviewAsaasAccessAfterPayment("pagamento_1");
@@ -204,6 +213,30 @@ describe("Reativacao financeira Asaas Production", () => {
     expect(changes).toBe(3);
     expect(release).toHaveBeenCalledTimes(2);
     expect(mocks.transition).not.toHaveBeenCalled();
+  });
+
+  it("aplica atraso sem tocar restaurantes INACTIVE", async () => {
+    vi.stubEnv("ASAAS_PRODUCTION_OVERDUE_ENFORCEMENT_ENABLED", "true");
+    mocks.evaluate.mockResolvedValue({ decision: "OVERDUE", applied: false, reason: "atraso", paymentId: "pay_123", dueDate: "2026-12-01" });
+    const inactive = { id: "inactive", status: "INACTIVE", admin_blocked_at: null, billing_blocked_at: new Date() };
+    const before = { ...inactive };
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes("pg_try_advisory_lock")) return { rows: [{ acquired: true }], rowCount: 1 };
+      if (sql.includes("pg_advisory_unlock")) return { rows: [{ released: true }], rowCount: 1 };
+      if(sql.includes("asaas_payment_method_changes")&&sql.includes("AS allowed"))return {rows:[{allowed:true}],rowCount:1};
+      if (sql.includes("SELECT u.id AS owner_user_id")) return { rows: [{ owner_user_id: "owner_1" }], rowCount: 1 };
+      if (sql.includes("s.id AS subscription_id")) return { rows: [{ subscription_id: "assinatura_1", owner_user_id: "owner_1", subscription_status: "ACTIVE" }], rowCount: 1 };
+      if (sql.includes("FROM restaurants")) return { rows: [inactive, { id: "operacional", status: "ACTIVE", admin_blocked_at: null, billing_blocked_at: null }], rowCount: 2 };
+      if (sql.includes("UPDATE restaurants")) {
+        expect(sql).toContain("status IN ('ACTIVE', 'BLOCKED')");
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.includes("UPDATE subscriptions")) return { rows: [], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    });
+    mocks.connect.mockResolvedValue({ query, release: vi.fn() });
+    expect(await enforceAsaasSubscriptionAccess("sub_123")).toMatchObject({ decision: "OVERDUE", applied: true, subscriptionChanged: true, restaurantChanged: true });
+    expect(inactive).toEqual(before);
   });
 
   it("nao libera o enforcement geral em Production", async () => {
