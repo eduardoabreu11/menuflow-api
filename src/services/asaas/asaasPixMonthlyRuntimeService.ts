@@ -1,4 +1,4 @@
-import { pixGatewayMatches,PIX_PROD_MUTATION_DB } from "./asaasPixProductionPilotPolicy.js";
+import { pixGatewayMatches,PIX_PROD_MUTATION_DB,productionPixGeneralEnabled,pixMutationAllowed } from "./asaasPixProductionPilotPolicy.js";
 import {pool} from '../../database/database.js';
 import {pixRuntimeOwners,runPixRuntimeTasks} from './asaasPixMonthlyRuntimePolicy.js';
 import {withPixPilotOwnerLock} from './asaasPixMonthlyOnboardingService.js';
@@ -10,6 +10,8 @@ import {generateAsaasPixMonthlyDue} from './asaasPixMonthlyGenerationService.js'
 import {asaasConfig} from '../../config/asaas.js';
 
 const LOCK_A=736118, LOCK_B=20261220;
+const GENERAL_BATCH=10;
+let generalCursor:string|null=null;
 const scope=()=>pixGatewayMatches(asaasConfig)?pixRuntimeOwners():[];
 
 // Never retry an uncertain POST. Discovery is read-only against the gateway;
@@ -37,7 +39,8 @@ async function recoverRequested(owner:string){
 // Shared by the API cron and the standalone worker. Cluster-wide lock is
 // separate from the per-owner lock already held by each financial service.
 export async function runAsaasPixRuntimeOnce(){
-  const owners=scope();
+  let owners=scope();
+  const general=productionPixGeneralEnabled();
   if(!owners.length)return {decision:'DISABLED' as const};
   const client=await pool.connect();
   let acquired=false,discard=false;
@@ -47,6 +50,21 @@ export async function runAsaasPixRuntimeOnce(){
     const lock=await client.query<{ok:boolean}>('SELECT pg_try_advisory_lock($1::int,$2::int) AS ok',[LOCK_A,LOCK_B]);
     acquired=lock.rows[0]?.ok===true;
     if(!acquired)return {decision:'BUSY' as const};
+    if(general){
+      // Read-only candidate discovery under the current cluster lock. Only owners
+      // with a locally evidenced PIX contract; never enumerate arbitrary users.
+      const batch=await client.query<{owner_user_id:string}>(`SELECT DISTINCT s.owner_user_id
+        FROM subscriptions s JOIN users u ON u.id=s.owner_user_id AND u.role='RESTAURANT_OWNER'
+        WHERE s.asaas_subscription_id IS NULL AND s.status IN ('PENDING','ACTIVE','OVERDUE')
+          AND ($1::uuid IS NULL OR s.owner_user_id>$1::uuid)
+          AND EXISTS(SELECT 1 FROM payments p WHERE p.subscription_id=s.id AND p.owner_user_id=s.owner_user_id
+            AND p.gateway_provider='ASAAS'
+            AND (p.gateway_response->>'origin'='SERVIU_PIX_MONTHLY_V1' OR p.gateway_response->'cardToPix'->>'stage'='APPLIED'))
+        ORDER BY s.owner_user_id LIMIT $2`,[generalCursor,GENERAL_BATCH]);
+      owners=batch.rows.map(x=>x.owner_user_id);
+      generalCursor=owners.length===GENERAL_BATCH?owners[owners.length-1]!:null;
+      if(!owners.length)return {decision:'CYCLE' as const,owners:0,completed:[],failed:[],interrupted:false};
+    }
     const results:Awaited<ReturnType<typeof runPixRuntimeTasks>>[]=[];
     for(const owner of owners){
       const result=await runPixRuntimeTasks(owner,{
@@ -67,10 +85,10 @@ export async function runAsaasPixRuntimeOnce(){
           const r=await generateAsaasPixMonthlyDue(id);
           if(r.decision==='ERROR'||r.decision==='REVIEW')throw new Error('Geracao exige revisao');
         },
-      },()=>scope().includes(owner));
+      },()=>general?productionPixGeneralEnabled()&&pixGatewayMatches(asaasConfig)&&pixMutationAllowed(owner):scope().includes(owner));
       results.push(result);
     }
-    if(results.length===1)return {decision:'CYCLE' as const,...results[0]!};
+    if(results.length===1&&!general)return {decision:'CYCLE' as const,...results[0]!};
     return {decision:'CYCLE' as const,owners:results.length,completed:results[0]!.completed.filter(s=>results.every(r=>r.completed.includes(s))),failed:[...new Set(results.flatMap(r=>r.failed))],interrupted:results.some(r=>r.interrupted),ownerResults:results};
   }finally{
     if(acquired){

@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {productionPixPilotOwner,productionPixPilotOwners,pixRuntimeDefaultOwner,pixMutationAllowed,pixGatewayMatches,productionPixOriginAllowed,PIX_PROD_MUTATION_DB} from '../services/asaas/asaasPixProductionPilotPolicy.js';
+import {productionPixPilotOwner,productionPixPilotOwners,productionPixGeneralEnabled,pixNewContractsPaused,productionPaymentMethodPilotOwner,pixRuntimeDefaultOwner,pixMutationAllowed,pixGatewayMatches,productionPixOriginAllowed,PIX_PROD_MUTATION_DB} from '../services/asaas/asaasPixProductionPilotPolicy.js';
 import {pixRuntimeOwner,pixRuntimeOwners} from '../services/asaas/asaasPixMonthlyRuntimePolicy.js';
 import {pixAccessEnabled,pixEntitlementProof} from '../services/asaas/asaasPixMonthlyAccessPolicy.js';
 const owner='3387f58e-9973-4cf4-9a2b-5847aa183a51';
@@ -30,6 +30,23 @@ describe('PIX Production: piloto inicial, configuracao sem dados reais',()=>{
    const invalid={...env,ASAAS_PIX_PRODUCTION_ADDITIONAL_OWNER_IDS:bad};
    expect(productionPixPilotOwners(invalid)).toEqual([]);
    expect(pixMutationAllowed(owner,invalid)).toBe(false);
+  }
+ });
+ it('general release explicitly unlocks valid UUIDs but not method changes or wrong environment',()=>{
+  const outside='00000000-0000-4000-8000-000000000001';
+  const global={...env,ASAAS_PIX_PRODUCTION_GENERAL_ENABLED:'true'};
+  expect(productionPixGeneralEnabled(global)).toBe(true);
+  expect(pixMutationAllowed(outside,global)).toBe(true);
+  expect(pixMutationAllowed('not-a-uuid',global)).toBe(false);
+  expect(pixRuntimeDefaultOwner(global)).toBe('');
+  const paused={...global,ASAAS_PIX_PRODUCTION_NEW_CONTRACTS_PAUSED:'true'};
+  expect(pixNewContractsPaused(paused)).toBe(true);
+  expect(productionPixGeneralEnabled(paused)).toBe(true);
+  expect(pixMutationAllowed(outside,paused)).toBe(true);
+  expect(productionPaymentMethodPilotOwner(global)).toBeNull();
+  for(const patch of [{ASAAS_PIX_PRODUCTION_PILOT_ENABLED:'false'},{ASAAS_PIX_MONTHLY_ACCESS_ENABLED:'false'},{DB_NAME:'serviu_dev'},{ASAAS_PIX_PRODUCTION_ADDITIONAL_OWNER_IDS:'*'}]){
+   expect(productionPixGeneralEnabled({...global,...patch})).toBe(false);
+   expect(pixMutationAllowed(outside,{...global,...patch})).toBe(false);
   }
  });
  it('falha fechado se falta qualquer flag, scope, worker ou origens',()=>{

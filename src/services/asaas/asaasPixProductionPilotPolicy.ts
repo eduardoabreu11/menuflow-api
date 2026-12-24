@@ -49,15 +49,24 @@ export function productionPixPilotOwners(env:NodeJS.ProcessEnv=process.env):stri
 export function productionPixPilotOwner(env:NodeJS.ProcessEnv=process.env):string|null{
   return productionPixPilotOwners(env)[0]??null;
 }
+// Deliberate separate launch switch. Every existing production safety gate remains required.
+// Method changes remain independently scoped to the explicitly authorized pilot.
+export function productionPixGeneralEnabled(env:NodeJS.ProcessEnv=process.env):boolean{
+  return env.ASAAS_PIX_PRODUCTION_GENERAL_ENABLED==='true'&&productionPixPilotOwners(env).length>0;
+}
+export function pixNewContractsPaused(env:NodeJS.ProcessEnv=process.env):boolean{
+  return env.ASAAS_ENV==='production'&&env.ASAAS_PIX_PRODUCTION_NEW_CONTRACTS_PAUSED==='true';
+}
 export function pixRuntimeDefaultOwner(env:NodeJS.ProcessEnv=process.env):string{
   if(env.ASAAS_ENV!=='production')return env.ASAAS_PIX_MONTHLY_ONBOARDING_OWNER_ID??'';
+  if(productionPixGeneralEnabled(env))return '';
   const owners=productionPixPilotOwners(env);
   return owners.length===1?owners[0]!: '';
 }
 export function pixMutationAllowed(owner?:string,env:NodeJS.ProcessEnv=process.env):boolean{
   if(env.ASAAS_ENV==='sandbox')return true;
   const pilots=productionPixPilotOwners(env);
-  return pilots.length>0&&(owner===undefined||pilots.includes(owner));
+  return pilots.length>0&&(owner===undefined||pilots.includes(owner)||(productionPixGeneralEnabled(env)&&UUID.test(owner)&&owner===owner.toLowerCase()));
 }
 export function pixGatewayMatches(config:{environment:string;baseUrl:string},env:NodeJS.ProcessEnv=process.env):boolean{
   if(!pixMutationAllowed(undefined,env))return false;

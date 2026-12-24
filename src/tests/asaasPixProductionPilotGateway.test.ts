@@ -59,6 +59,18 @@ describe('gateway PIX Production mockado - sem chamadas reais',()=>{
   await expect(createAsaasPixMonthlyCharge(charge)).rejects.toThrow();
   expect(m.request).not.toHaveBeenCalled();
  });
+ it('general release allows exact proven local reservation for a newly registered owner',async()=>{
+  const other='00000000-0000-4000-8000-000000000001';
+  vi.stubEnv('ASAAS_PIX_PRODUCTION_GENERAL_ENABLED','true');
+  m.query.mockResolvedValueOnce({rows:[{safe:true}]}).mockResolvedValueOnce({rowCount:1,rows:[{owner_user_id:other}]});
+  expect((await createAsaasPixMonthlyCharge(charge)).id).toBe('pay_mock');
+  expect(m.query.mock.calls[1]?.[1]?.[0]).toBeNull();
+  expect(m.query.mock.calls[1]?.[0]).toContain("p.gateway_response->>'stage'='REQUESTED'");
+  m.request.mockClear();
+  m.query.mockResolvedValueOnce({rows:[{safe:true}]}).mockResolvedValueOnce({rowCount:0,rows:[]});
+  await expect(createAsaasPixMonthlyCharge(charge)).rejects.toThrow();
+  expect(m.request).not.toHaveBeenCalled();
+ });
  it('QR de cobranca alheia nunca consulta gateway',async()=>{
   m.query.mockResolvedValueOnce({rows:[{safe:true}]}).mockResolvedValueOnce({rowCount:0});
   await expect(getAsaasPixQrCode('pay_other')).rejects.toThrow();

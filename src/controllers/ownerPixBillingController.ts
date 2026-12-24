@@ -1,4 +1,4 @@
-import { PIX_PROD_MUTATION_DB, pixGatewayMatches, productionPixOriginAllowed } from '../services/asaas/asaasPixProductionPilotPolicy.js';
+import { PIX_PROD_MUTATION_DB, pixGatewayMatches, productionPixOriginAllowed, pixNewContractsPaused } from '../services/asaas/asaasPixProductionPilotPolicy.js';
 import type { Request, Response } from 'express';
 import { pool } from '../database/database.js';
 import { ensureAsaasConfigured } from '../config/asaas.js';
@@ -42,7 +42,7 @@ export async function getOwnerPixAvailabilityController(req: Request,res: Respon
       AND p.gateway_response->>'origin'='SERVIU_PIX_MONTHLY_V1') AS has_current_payment,
     EXISTS(SELECT 1 FROM asaas_checkout_sessions c WHERE c.owner_user_id=$1 AND c.status IN ('CREATING','PENDING','PAID','EXPIRED') AND NOT (${HISTORIC_CARD_CHECKOUT})) AS card_conflict`,[req.user.id]);
   const row=r.rows[0];
-  if(!row || row.card_conflict) return res.json(disabled);
+  if(!row || row.card_conflict || (pixNewContractsPaused()&&!row.is_pix&&!row.has_current_payment)) return res.json(disabled);
   return res.json({enabled:true,is_pix:row.is_pix,has_current_payment:row.has_current_payment});
 }
 

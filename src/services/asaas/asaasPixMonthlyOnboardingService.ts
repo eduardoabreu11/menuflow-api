@@ -1,5 +1,5 @@
 import {noActiveMethodChangeLocked} from './asaasPaymentMethodLegacyIsolation.js';
-import { pixMutationAllowed, PIX_PROD_MUTATION_DB, pixGatewayMatches } from "./asaasPixProductionPilotPolicy.js";
+import { pixMutationAllowed, pixNewContractsPaused, PIX_PROD_MUTATION_DB, pixGatewayMatches } from "./asaasPixProductionPilotPolicy.js";
 import { HISTORIC_CARD_CHECKOUT } from "./asaasPixMonthlyAccessPolicy.js";
 import type { PoolClient } from 'pg';
 import { pool } from '../../database/database.js';
@@ -205,6 +205,7 @@ async function readPayment(client: PoolClient, ownerId: string, subscriptionId: 
 }
 export async function startOwnerPixCheckout(input: InitialPixInput) {
   assertPilot(input.ownerUserId);
+  if(pixNewContractsPaused())throw new AppError('Novas contratacoes PIX temporariamente pausadas',503);
   if(!UUID.test(input.planId) || !UUID.test(input.restaurantId)) throw new AppError('Plano ou restaurante invalido',400);
   return withPixPilotOwnerLock(input.ownerUserId,async(client)=>{
     const r=await reserveInitial(client,input);

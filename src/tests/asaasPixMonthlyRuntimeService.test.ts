@@ -72,6 +72,25 @@ describe('runtime PIX - pool e travas mockados, sem chamadas reais',()=>{
   expect(m.generation.mock.calls).toEqual([[second]]);
   expect(m.query.mock.calls.filter(([sql])=>String(sql).includes('pg_try_advisory_lock'))).toHaveLength(1);
  });
+ it('general release discovers only local PIX owners, rotates bounded cursor and never falls back to primary',async()=>{
+  const production={ASAAS_ENV:'production',ASAAS_BASE_URL:'https://api.asaas.com/v3',DB_NAME:'serviu_ovi3',DB_HOST:'dpg-mock-a',
+    FRONTEND_URL:'https://serviu.com.br',ASAAS_PIX_PRODUCTION_PILOT_ENABLED:'true',ASAAS_PIX_PRODUCTION_PILOT_OWNER_ID:owner,
+    ASAAS_PIX_PRODUCTION_GENERAL_ENABLED:'true',ASAAS_WEBHOOK_RECOVERY_ENABLED:'true'};
+  for(const [k,v] of Object.entries(production))vi.stubEnv(k,v);
+  m.config.environment='production';m.config.baseUrl=production.ASAAS_BASE_URL;
+  const ids=Array.from({length:10},(_,i)=>'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0'));
+  const outsider='00000000-0000-4000-8000-000000000011';
+  m.query.mockResolvedValueOnce({rows:[{safe:true}]}).mockResolvedValueOnce({rows:[{ok:true}]}).mockResolvedValueOnce({rows:ids.map(owner_user_id=>({owner_user_id}))});
+  expect(await runAsaasPixRuntimeOnce()).toMatchObject({decision:'CYCLE',owners:10,failed:[]});
+  expect(m.poll.mock.calls).toEqual(ids.map(id=>[id]));
+  expect(m.query.mock.calls[2]?.[0]).toContain("p.gateway_response->>'origin'='SERVIU_PIX_MONTHLY_V1'");
+  expect(m.query.mock.calls[2]?.[1]).toEqual([null,10]);
+  m.query.mockClear();
+  m.query.mockResolvedValueOnce({rows:[{safe:true}]}).mockResolvedValueOnce({rows:[{ok:true}]}).mockResolvedValueOnce({rows:[{owner_user_id:outsider}]});
+  expect(await runAsaasPixRuntimeOnce()).toMatchObject({decision:'CYCLE',owners:1,failed:[]});
+  expect(m.query.mock.calls[2]?.[1]).toEqual([ids[9],10]);
+  expect(m.poll.mock.calls.at(-1)).toEqual([outsider]);
+ });
  it('reserva incerta sem resultado nunca reemite e descarta sessao se unlock falha',async()=>{
   m.ownerLock.mockImplementationOnce(async(_owner:string,fn:Function)=>fn({query:async()=>({rows:[{id:'3387f58e-9973-4cf4-9a2b-5847aa183a51'}]})}));
   m.reconciliation.mockResolvedValueOnce({decision:'NONE'});

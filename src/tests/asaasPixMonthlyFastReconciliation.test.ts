@@ -1,9 +1,9 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({
-  owner: vi.fn(), query: vi.fn(), reconcile: vi.fn(),
+  owner: vi.fn(), general:vi.fn(), query: vi.fn(), reconcile: vi.fn(),
 }));
 vi.mock("../database/database.js", () => ({ pool: { query: m.query } }));
-vi.mock("../services/asaas/asaasPixProductionPilotPolicy.js", () => ({ productionPixPilotOwners: m.owner }));
+vi.mock("../services/asaas/asaasPixProductionPilotPolicy.js", () => ({ productionPixPilotOwners: m.owner, productionPixGeneralEnabled:m.general, pixMutationAllowed:(id:string)=>m.general() ? /^[0-9a-f-]{36}$/.test(id):m.owner().includes(id) }));
 vi.mock("../services/asaas/asaasPaymentMethodLegacyIsolation.js", () => ({ legacyPaymentAllowed: () => "TRUE" }));
 vi.mock("../services/asaas/asaasPixMonthlyPaymentPollingService.js", () => ({ reconcileAsaasPixMonthlyPaymentByPolling: m.reconcile }));
 import { scheduleAsaasPixMonthlyFastReconciliation as schedule } from "../services/asaas/asaasPixMonthlyFastReconciliationService.js";
@@ -15,6 +15,7 @@ describe("PIX fast — durable inbox, immediate background reconciliation", () =
     vi.resetAllMocks();
     vi.useFakeTimers();
     m.owner.mockReturnValue([owner]);
+    m.general.mockReturnValue(false);
     m.query.mockResolvedValue({ rows: [{ id: local, owner_user_id:owner }] });
     m.reconcile.mockResolvedValue({ decision: "ACTIVE" });
   });
@@ -66,6 +67,15 @@ describe("PIX fast — durable inbox, immediate background reconciliation", () =
     schedule(receipt);
     await vi.runAllTimersAsync();
     expect(m.reconcile).not.toHaveBeenCalled();
+  });
+  it("general release routes exact binding for an owner outside initial pilot",async()=>{
+    const outsider="00000000-0000-4000-8000-000000000001";
+    m.general.mockReturnValue(true);
+    m.query.mockResolvedValue({rows:[{id:local,owner_user_id:outsider}]});
+    schedule(receipt);
+    await vi.runAllTimersAsync();
+    expect(m.query.mock.calls[0]?.[1]?.[3]).toBeNull();
+    expect(m.reconcile).toHaveBeenCalledWith(outsider,local);
   });
   it("releases the in-process guard on failure for later events", async () => {
     m.reconcile.mockRejectedValueOnce(new Error("mock failure"));
